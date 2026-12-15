@@ -1,0 +1,9 @@
+{
+  "name": "Fumen.Runtime",
+  "rootNamespace": "Fumen",
+  "references": [
+    "Unity.RenderPipelines.Core.Runtime",
+    "Unity.RenderPipelines.Universal.Runtime"
+  ],
+  "autoReferenced": true
+}

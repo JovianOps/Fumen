@@ -1,0 +1,18 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "Fumen SSGI",
+  "Description": "Open source screen-space global illumination with a world-space voxel fallback.",
+  "Category": "Rendering",
+  "CreatedBy": "Fumen contributors",
+  "CanContainContent": false,
+  "IsBetaVersion": true,
+  "Modules": [
+    {
+      "Name": "Fumen",
+      "Type": "Runtime",
+      "LoadingPhase": "PostConfigInit"
+    }
+  ]
+}
