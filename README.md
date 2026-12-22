@@ -11,18 +11,19 @@ The rendering logic is shared in `core/`. Engine adapters provide texture access
 | `engines/unreal/Fumen/` | Unreal Engine 5 plugin |
 | `engines/unreal4/Fumen/` | Unreal Engine 4.27 plugin |
 | `engines/godot/addons/fumen/` | Godot 4.3+ compositor effect |
+| `demo/` | Detailed benchmark scene, playable in Godot |
 | `tools/sync_core.py` | Copies shared headers into each engine package and checks for stale copies |
 
 ## Rendering steps
 
 Godot and Unity:
 
-1. **Voxelize.** Three nested camera-centered grids hold the scene, 64 voxels per axis each, with voxels of 0.25 m, 1 m and 4 m. A voxel stores up to six faces, one per direction, so the two sides of a thin wall never share light. Only grids whose contents changed are rebuilt, at most one per frame.
+1. **Voxelize.** Three nested camera-centered grids hold the scene, 64 voxels per axis each, with voxels of 0.25 m, 1 m and 4 m. A voxel stores up to six faces, one per direction, so the two sides of a thin wall never share light. Each face remembers where the surface lies inside its voxel, and rays hit that plane, not the voxel. Surfaces that fill less than a quarter of their voxel are left out, or carved detail would block light like solid walls. Only grids whose contents changed are rebuilt, at most one per frame.
 2. **Relight.** A fixed number of faces per frame is relit with the sun, up to 32 nearby lamps, emissive materials, the sky, and a bounce ray that reads the same cache. Light therefore bounces more than once, over several frames, and the cost does not grow with the scene.
 3. **Filter (VXGI).** The lit faces are averaged into coarser voxels, as in voxel cone tracing.
 4. **Trace bounce light.** One ray per pixel at half resolution: screen first, then an exact march through the voxels. The hit reads the filtered voxels with the width of a cone. Classic full cones were tried and leaked at wall edges; the exact ray does not.
 5. **Trace reflections.** The same for surfaces with roughness below 0.5. Rougher ones reuse the bounce light.
-6. **Accumulate and denoise.** Reprojected history is clamped to local color variance, then filtered using depth and normals.
+6. **Accumulate and denoise.** Reprojected history is clamped to local color variance, then filtered using depth and normals. While no light or object changes, up to 128 frames are averaged, so still light stands still. A changed light resets this at once, a moved object partly.
 7. **Composite.** Bounce light is multiplied by each pixel's own base color, drawn in a small unlit pass.
 
 Unreal still uses the older two-grid cache with one directional light and one bounce, fed by the global distance field. It has no reflections.
@@ -67,6 +68,37 @@ Requires Godot 4.3+ and the Forward+ renderer. Tested on 4.8 with D3D12.
 4. For realistic shadow edges, set the sun's **Angular Distance** to 0.53 and give lamps a **Size**. Godot draws the soft edges (about 1 ms or more per light on a GTX 1650) and Fumen's bounce light follows the same sizes.
 5. Set the environment's ambient light and reflected light to **Disabled**. Fumen then lights the scene with the sky, blocked by walls. With ambient light on, the engine adds it everywhere and Fumen leaves the sky out.
 
+## Benchmark scene
+
+`demo/` builds a carved palace courtyard out of 595 objects and 5.8 million triangles, and opens it in Godot 4.8.
+
+1. Run `python demo/setup.py` (needs numpy).
+2. Open `demo/godot` in Godot and press F5. The first import takes a few minutes.
+3. Keys: `1` no GI, `2` Fumen, `3` Fumen without reflections, `4` Godot's SDFGI, `F1` to `F4` views, `B` benchmark, `M` moving statue. Hold the right mouse button to look, WASD to fly. GPU time is on screen.
+
+`B` takes about two minutes and writes `demo/godot/results/benchmark.csv` with a screenshot of every view. After changing the addon, run `setup.py` again.
+
+GTX 1650, 1080p, whole frame on the GPU:
+
+| View | No GI | Fumen | Fumen, no reflections | SDFGI |
+|---|---:|---:|---:|---:|
+| Courtyard | 4.2 ms | 10.9 ms | 9.3 ms | 7.9 ms |
+| Lower gallery | 3.9 ms | 10.3 ms | 9.0 ms | 7.3 ms |
+| Statues | 3.8 ms | 10.7 ms | 9.5 ms | 7.8 ms |
+| Upper gallery | 3.9 ms | 10.7 ms | 9.4 ms | 7.5 ms |
+| Moving statue | 4.2 ms | 12.0 ms | 10.3 ms | 7.9 ms |
+
+Average error in the shaded parts of the picture against a path-traced render of the same scene (Blender Cycles, linear color, lower is better):
+
+| View | Fumen | SDFGI |
+|---|---:|---:|
+| Courtyard | 0.038 | 0.059 |
+| Lower gallery | 0.019 | 0.038 |
+| Statues | 0.084 | 0.078 |
+| Upper gallery | 0.021 | 0.037 |
+
+Fumen is closer in three of the four views and costs more than SDFGI. Its shade is still a third too dark in the statue view, where one patch of sun lights everything else.
+
 ## Settings
 
 Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
@@ -80,7 +112,7 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 | Max Distance | 3 m / 300 cm | Screen-space ray length |
 | Thickness | 0.3 m / 30 cm | Depth tolerance for screen-space hits |
 | Half Resolution | On | Trace at half the camera resolution |
-| Temporal Blend | 0.1 | Weight of the current frame; lower values can increase ghosting |
+| Temporal Blend | 0.1 | Weight of the current frame while light changes; lower values can increase ghosting |
 | Denoise Radius | 1.5 | Radius in trace pixels; each further pass doubles it; 0 disables denoising |
 | Denoise Passes | 3 | Godot and Unity |
 | World Fallback | On | Continue missed rays through the voxel cache |
@@ -90,7 +122,8 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 | Bounce Rays | 1 | Rays per relit face |
 | Reflections | On | Godot and Unity |
 | Reflection Max Roughness | 0.5 | Rougher surfaces reuse the bounce light |
-| Max Triangles | 500,000 | Godot and Unity |
+| Max Triangles | 2,000,000 (Unity 500,000) | Godot and Unity |
+| LOD Error | 0.05 m | Godot. The voxels read simplified meshes that stray at most this far |
 | Checks Per Frame | 256 | Objects checked for changes per frame; moving ones are checked every frame |
 | Albedo Pass / Scale | On / 0.5 | Godot, on `FumenGeometry`. Off flattens textures in bounce light |
 | Occlude Ambient | On | Unity. Replaces the engine's ambient light with the same light blocked by walls |
@@ -104,9 +137,9 @@ Measured on a GTX 1650 at 1080p with the defaults, in a small test room:
 
 | | Godot 4.8 | Unity 6000.3 |
 |---|---:|---:|
-| Everything | 3.7 ms | 3.8 ms |
-| Without reflections | 2.9 ms | 3.0 ms |
-| Everything at 720p | 1.9 ms | 1.4 ms |
+| Everything | 4.1 ms | 4.6 ms |
+| Without reflections | 3.3 ms | 4.0 ms |
+| Everything at 720p | 2.2 ms | 1.9 ms |
 | Adding an object while running | 1 to 2 ms CPU, once | no visible spike |
 
 Godot numbers are GPU timestamps, and its color pass adds about 0.35 ms on top. Unity numbers are the change in total frame time.
@@ -130,9 +163,10 @@ The check verifies the generated engine copies and enforces the shared shader-la
 
 ## Limitations
 
-- The finest voxels are 0.25 m. Smaller details off screen are blocky or missing in reflections and bounce light. Corners next to a wall thinner than a voxel can look slightly dark, which is what keeps sunlight from leaking through it.
+- The finest voxels are 0.25 m. Smaller details off screen are blocky or missing in reflections and bounce light. Detail that fills less than a quarter of a voxel does not block or bounce light off screen, so distant columns and railings let light through.
 - There is a visible change in bounce light where one grid hands over to the next, about 8 m from the camera.
-- Changes in light take around 40 frames to settle.
+- Changes in light take around 40 frames to settle in a room and 80 to 150 in the palace demo.
+- A lamp that flickers all the time keeps the averaging short, so bounce light is noisier while it does.
 - Off-screen surfaces use one average color per material. Metals are treated as diffuse there.
 - Skinned meshes, terrain, multimeshes and particles receive light but do not bounce it off screen.
 - Only the brightest or main directional light and the 32 nearest lamps feed the cache. Area lights are ignored.

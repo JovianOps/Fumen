@@ -77,6 +77,10 @@ namespace Fumen
         public int LightCount { get; private set; }
         public Vector4 SunDirection { get; private set; }
         public Vector4 SunColor { get; private set; }
+        public int LightVersion { get; private set; } // changes with any light or the ambient probe
+        Vector4 seenSunDirection, seenSunColor;
+        UnityEngine.Rendering.SphericalHarmonicsL2 seenProbe;
+        int seenLights;
         /// <summary>Changes whenever voxels are out of date.</summary>
         public int Version { get; private set; }
 
@@ -397,6 +401,8 @@ namespace Fumen
 
             if (near.Count > MaxLights) near.Sort((a, b) => a.distance.CompareTo(b.distance));
             LightCount = Mathf.Min(near.Count, MaxLights);
+            bool changed = seenSunDirection != SunDirection || seenSunColor != SunColor || seenLights != LightCount ||
+                           seenProbe != RenderSettings.ambientProbe;
             for (int i = 0; i < LightCount; i++)
             {
                 var l = near[i].light;
@@ -413,10 +419,16 @@ namespace Fumen
                     spot.w = -outer * scale;
                     color.w = scale;
                 }
+                changed |= lightData[i * 3] != position || lightData[i * 3 + 1] != color || lightData[i * 3 + 2] != spot;
                 lightData[i * 3] = position;
                 lightData[i * 3 + 1] = color;
                 lightData[i * 3 + 2] = spot;
             }
+            if (changed) LightVersion++;
+            seenSunDirection = SunDirection;
+            seenSunColor = SunColor;
+            seenProbe = RenderSettings.ambientProbe;
+            seenLights = LightCount;
             Lights ??= new GraphicsBuffer(GraphicsBuffer.Target.Structured, lightData.Length, 16);
             Lights.SetData(lightData);
         }

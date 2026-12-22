@@ -14,6 +14,7 @@ layout(set = 1, binding = 2, std430) restrict readonly buffer Vertices { float v
 layout(set = 1, binding = 3, std430) restrict readonly buffer Indices { int indices[]; };
 layout(set = 1, binding = 4, std430) restrict readonly buffer Chunks { ivec4 chunks[]; }; // first index, triangles, first vertex, instance
 layout(set = 1, binding = 5, std430) restrict readonly buffer Instances { vec4 instances[]; };
+layout(set = 1, binding = 6, r32i) uniform iimage3D coverage_img;
 
 int instance;
 bool two_sided;
@@ -21,17 +22,19 @@ bool emissive;
 
 #include "core/fumen_surface_pack.h"
 
-void WriteFace(ivec3 texel, vec3 normal)
+void WriteFace(ivec3 texel, vec3 normal, float offset, float coverage)
 {
     int n = int(frame.scene.x);
+    int slice = texel.z + Fumen_FaceOf(normal) * n;
     // Max keeps the winner stable when several triangles share a voxel.
-    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, texel.z + Fumen_FaceOf(normal) * n), Fumen_PackFace(instance, emissive, normal));
+    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, slice), Fumen_PackFace(instance, emissive, normal, offset));
+    imageAtomicAdd(coverage_img, ivec3(texel.xy, slice), int(coverage * float(FUMEN_COVERAGE_ONE) + 0.5));
 }
 
-void Fumen_WriteSurface(ivec3 texel, vec3 normal)
+void Fumen_WriteSurface(ivec3 texel, vec3 normal, float offset, float coverage)
 {
-    WriteFace(texel, normal);
-    if (two_sided) WriteFace(texel, -normal);
+    WriteFace(texel, normal, offset, coverage);
+    if (two_sided) WriteFace(texel, -normal, -offset, coverage);
     imageStore(occupancy_img, texel, uvec4(0));
 }
 

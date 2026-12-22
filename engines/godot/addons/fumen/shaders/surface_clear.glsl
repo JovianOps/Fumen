@@ -11,6 +11,7 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade
 layout(set = 1, binding = 0, r32i) uniform writeonly iimage3D face_img;
 layout(set = 1, binding = 1, r8ui) uniform writeonly uimage3D occupancy_img;
+layout(set = 1, binding = 2, r32i) uniform writeonly iimage3D coverage_img;
 
 void main()
 {
@@ -19,5 +20,8 @@ void main()
     if (any(greaterThanEqual(id, ivec3(n)))) return;
     imageStore(occupancy_img, id, uvec4(FUMEN_DISTANCE_MAX));
     for (int f = 0; f < 6; f++)
+    {
         imageStore(face_img, ivec3(id.x + push.origin.w * n, id.y, id.z + f * n), ivec4(0));
+        imageStore(coverage_img, ivec3(id.xy, id.z + f * n), ivec4(0));
+    }
 }

@@ -16,13 +16,16 @@
 #define FUMEN_SURFACE
 
 #define FUMEN_TRACE_STEPS 64
+#define FUMEN_PLANE_SLACK 0.2 // voxels
+#define FUMEN_START_BIAS 0.3  // voxels between a surface and the rays that leave it
 
 struct FumenHit
 {
     bool hit;
-    int face;    // surface that was hit; -1 = seen from behind, which is black
+    int face;    // surface that was hit; -1 = ran out of steps, which is black
     int cascade;
     int3 texel;
+    int3 voxel;  // world voxel of the hit
     float t;     // world units
 };
 
@@ -47,19 +50,19 @@ float Fumen_AxisExit(float f, float d, float r)
     return d > 0.0 ? (r + 1.0 - f) / d : (r + f) / -d;
 }
 
-// Voxel-exact ray march. The grid holds the Chebyshev distance to the nearest surface, so each step
-// leaves the largest empty cube around the ray and cannot step over a one-voxel wall.
-// Surfaces seen from behind are ignored for the first `escape` voxels, so a ray can leave its own surface.
-FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, float escape, int cascade)
+// Ray march. The grid holds the Chebyshev distance to the nearest surface, so each step leaves the largest empty
+// cube around the ray and cannot step over a one-voxel wall. In a voxel with surfaces the ray is tested against
+// their planes, so openings and floors keep their real shape even when a voxel is large.
+FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, int cascade)
 {
     FumenHit h;
     h.hit = false;
     h.face = -1;
     h.cascade = cascade;
     h.texel = int3(0, 0, 0);
+    h.voxel = int3(0, 0, 0);
     h.t = 0.0;
     int n = Fumen_Resolution();
-    float escapeT = cascade < FUMEN_CASCADES ? escape * Fumen_CascadeSize(cascade) : 0.0;
     FUMEN_LOOP for (int k = 0; k < FUMEN_TRACE_STEPS; k++)
     {
         if (h.cascade >= FUMEN_CASCADES || h.t >= maxT) return h;
@@ -75,27 +78,35 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, float escape, i
         int d = Fumen_LoadDistance(h.texel, h.cascade);
         if (d >= FUMEN_OCCUPIED)
         {
-            float best = 0.02;
+            float3 local = q - float3(v) - float3(0.5, 0.5, 0.5);
+            float3 inside = local + float3(0.5, 0.5, 0.5);
+            float leave = min(min(Fumen_AxisExit(inside.x, dir.x, 0.0), Fumen_AxisExit(inside.y, dir.y, 0.0)), Fumen_AxisExit(inside.z, dir.z, 0.0));
+            float best = 1000000.0;
+            bool found = false;
             FUMEN_LOOP for (int f = 0; f < 6; f++)
             {
                 if (((d >> f) & 1) == 0) continue;
-                float facing = -dot(Fumen_FaceNormal(Fumen_LoadFace(h.texel, h.cascade, f)), dir);
-                if (facing > best)
-                {
-                    best = facing;
-                    h.face = f;
-                }
+                int word = Fumen_LoadFace(h.texel, h.cascade, f);
+                float3 n = Fumen_FaceNormal(word, f);
+                float along = dot(n, dir);
+                float height = dot(n, local) - Fumen_FaceOffset(word); // above the surface where the ray enters
+                if (along > -0.01) continue; // surfaces seen from behind do not block
+                // Neighboring planes do not meet exactly, so a ray may already be just below this one. When the
+                // voxel also holds the wall's other side, that ray is more likely inside the wall.
+                float slack = ((d >> (f ^ 1)) & 1) != 0 ? 0.02 : FUMEN_PLANE_SLACK;
+                float at = max(height / -along, 0.0);
+                if (height < -slack || height + along * leave > 0.04 || at >= best) continue; // 0.04: stored planes are rounded
+                best = at;
+                h.face = f;
+                found = true;
             }
-            // A wall thinner than the voxel a ray starts in: the start may be on either side of it, so what the
-            // ray would see is unknown. Black keeps the lit outside of a wall out of a closed room.
-            if (k == 0 && h.face >= 0 && ((d >> (h.face ^ 1)) & 1) != 0)
+            if (found)
             {
-                h.face = -1;
-                h.hit = true;
+                h.t += best * size;
+                h.voxel = v;
+                h.hit = h.t < maxT;
                 return h;
             }
-            h.hit = h.face >= 0 || h.t > escapeT;
-            if (h.hit) return h;
             d = 1;
         }
         float3 f01 = q - float3(v);
@@ -119,9 +130,7 @@ float3 Fumen_SurfaceTrace(float3 pos, float3 n, float3 dir, float jitter)
 {
     int c = Fumen_CascadeAt(pos, 1.0 + 4.0 * jitter);
     if (c >= FUMEN_CASCADES) return Fumen_Sky(dir);
-    // Just over one voxel along the normal: past the voxel that holds this surface and possibly its other
-    // side, even when the surface lies exactly on a voxel boundary.
-    FumenHit h = Fumen_SceneTrace(pos + n * (Fumen_CascadeSize(c) * 1.02), dir, 1000000.0, 1.5, c);
+    FumenHit h = Fumen_SceneTrace(pos + n * (Fumen_CascadeSize(c) * FUMEN_START_BIAS), dir, 1000000.0, c);
     return Fumen_HitRadiance(h, dir);
 }
 

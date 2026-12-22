@@ -13,7 +13,10 @@ const MAX_LIGHTS := 32
 
 ## Only MeshInstance3D nodes on these render layers are voxelized.
 @export_flags_3d_render var layers := 0xFFFFF
-@export_range(1000, 4000000) var max_triangles := 500000
+@export_range(1000, 4000000) var max_triangles := 2000000
+## How far, in meters, a simplified mesh may stray from the original. Voxels are too coarse for fine detail, so
+## Fumen reads the LODs Godot generates on import. 0 always uses full detail.
+@export_range(0.0, 0.5) var lod_error := 0.05
 ## Objects checked for changes per frame. Objects that are already moving are checked every frame.
 @export_range(16, 4096) var checks_per_frame := 256
 
@@ -74,6 +77,8 @@ var _structure_changed := false
 var _voxels_changed := false
 var _warned := false
 var _sky_key := []
+var _sky_seen := []
+var _sky_retries := 0 # frames left to wait for Godot to draw a new sky
 var _uploaded_verts := 0
 var _uploaded_idx := 0
 
@@ -283,7 +288,8 @@ func _register(e: Entry, mesh: Mesh) -> void:
 	e.mesh = mesh
 	e.xform = Transform3D(Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO), Vector3.ZERO) # counts as moved
 	if not _meshes.has(mesh):
-		_load_mesh(mesh)
+		# Every object using this mesh shares one LOD, chosen by the first one's size.
+		_load_mesh(mesh, e.node.global_transform.basis.get_scale().abs())
 	var ranges: Array = _meshes[mesh]
 	for s in ranges.size():
 		var r: Vector3i = ranges[s]
@@ -328,7 +334,7 @@ func _release(e: Entry) -> void:
 	e.mesh = null
 
 
-func _load_mesh(mesh: Mesh) -> void:
+func _load_mesh(mesh: Mesh, scale: Vector3) -> void:
 	var ranges := []
 	for s in mesh.get_surface_count():
 		if mesh is ArrayMesh and (mesh as ArrayMesh).surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
@@ -337,12 +343,34 @@ func _load_mesh(mesh: Mesh) -> void:
 		var arrays := mesh.surface_get_arrays(s)
 		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 		var idx := PackedInt32Array(range(verts.size())) if arrays[Mesh.ARRAY_INDEX] == null else arrays[Mesh.ARRAY_INDEX] as PackedInt32Array
+		if lod_error > 0.0:
+			idx = _coarsest_lod(mesh, s, idx, verts.size(), lod_error / maxf(scale[scale.max_axis_index()], 0.0001))
 		ranges.append(Vector3i(_idx.size(), idx.size() / 3, _verts.size()))
 		_verts.append_array(verts)
 		_idx.append_array(idx)
 	_meshes[mesh] = ranges
 	mesh.changed.connect(_on_mesh_changed)
 	_structure_changed = true
+
+
+func _coarsest_lod(mesh: Mesh, surface: int, full: PackedInt32Array, vertex_count: int, max_error: float) -> PackedInt32Array:
+	var best := full
+	for lod: Dictionary in RenderingServer.mesh_get_surface(mesh.get_rid(), surface).get("lods", []):
+		if lod["edge_length"] > max_error:
+			continue
+		var bytes: PackedByteArray = lod["index_data"]
+		var wide := vertex_count > 65536 # Godot stores 16-bit indices up to here
+		var count := bytes.size() / (4 if wide else 2)
+		if count == 0 or count >= best.size():
+			continue
+		if wide:
+			best = bytes.to_int32_array()
+		else:
+			best = PackedInt32Array()
+			best.resize(count)
+			for i in count:
+				best[i] = bytes.decode_u16(i * 2)
+	return best
 
 
 func _upload_changes() -> void:
@@ -370,6 +398,7 @@ func _update_albedo_pass() -> void:
 		_albedo_viewport = SubViewport.new()
 		_albedo_viewport.debug_draw = Viewport.DEBUG_DRAW_UNSHADED
 		_albedo_viewport.positional_shadow_atlas_size = 0
+		_albedo_viewport.mesh_lod_threshold = 4.0 # only colors are read, so coarse meshes will do
 		_albedo_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		_albedo_camera = Camera3D.new()
 		_albedo_camera.environment = Environment.new() # black background, no tonemapping
@@ -447,6 +476,9 @@ func _update_sky(env: Environment) -> void:
 			env.ambient_light_energy, env.ambient_light_sky_contribution]
 	if key == _sky_key:
 		return
+	if key != _sky_seen:
+		_sky_seen = key
+		_sky_retries = 60
 	_sky_key = key
 	var faces: Array[Vector4] = []
 	faces.resize(6)
@@ -458,6 +490,10 @@ func _update_sky(env: Environment) -> void:
 		var image := RenderingServer.environment_bake_panorama(env.get_rid(), false, Vector2i(32, 16))
 		if image and not image.is_empty():
 			faces = _project_sky(image)
+		# The bake is black until Godot has drawn the sky, a few frames after it was set.
+		if _sky_retries > 0 and faces.all(func(f: Vector4) -> bool: return f.x + f.y + f.z <= 0.0):
+			_sky_retries -= 1
+			_sky_key = []
 
 	var amb := Vector4.ZERO
 	if env.ambient_light_source != Environment.AMBIENT_SOURCE_DISABLED and env.ambient_light_energy > 0.0:
@@ -545,7 +581,14 @@ static func _upload_instances(data: PackedFloat32Array, from: int, voxels_change
 		version += 1
 
 
+static var light_version := 0 # changes with any light or the sky
+static var _light_data := PackedFloat32Array()
+
+
 static func _upload_frame(dir: Vector4, col: Vector4, light_data: PackedFloat32Array, count: int) -> void:
+	if dir != sun_dir or col != sun_color or count != light_count or light_data != _light_data:
+		light_version += 1
+		_light_data = light_data
 	sun_dir = dir
 	sun_color = col
 	light_count = count
@@ -559,6 +602,8 @@ static func _upload_frame(dir: Vector4, col: Vector4, light_data: PackedFloat32A
 
 
 static func _upload_sky(faces: Array[Vector4], amb: Vector4) -> void:
+	if faces != sky or amb != ambient:
+		light_version += 1
 	sky = faces
 	ambient = amb
 

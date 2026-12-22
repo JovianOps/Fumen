@@ -24,6 +24,10 @@ Texture2D<float4> _FumenColor;
 Texture2D<float4> _FumenInput;     // Temporal: new samples. Denoise, Composite: accumulated bounce light
 Texture2D<float4> _FumenReflection;
 Texture2D<float4> _FumenHistory;
+Texture2D<float2> _FumenInfo;      // view depth and frames averaged, last frame
+RWTexture2D<float2> _FumenInfoOut;
+float4x4 _FumenPrevVP;
+float4 _FumenSettle;               // x frames to average, y allowed spread
 Texture3D<float4> _FumenCone0;
 Texture3D<float4> _FumenCone1;
 RWTexture2D<float4> _FumenOutput;
@@ -80,6 +84,10 @@ float3 Fumen_Color(float2 uv)
     return _FumenColor.SampleLevel(sampler_LinearClamp, uv, 0).rgb;
 }
 float4 Fumen_TraceAt(float2 uv) { return _FumenInput.SampleLevel(sampler_PointClamp, uv, 0); }
+#define FUMEN_TEMPORAL_INFO
+float2 Fumen_HistoryInfo(float2 uv) { return _FumenInfo.SampleLevel(sampler_PointClamp, uv, 0); }
+float Fumen_CurrentDepth(float2 uv) { return min(FUMEN_SCENE_DEPTH(uv), 65000.0); }
+float Fumen_PrevDepth(float2 uv) { return min(mul(_FumenPrevVP, float4(Fumen_Position(uv), 1)).w, 65000.0); }
 float4 Fumen_HistoryAt(float2 uv) { return _FumenHistory.SampleLevel(sampler_LinearClamp, uv, 0); }
 static bool s_readReflection = false;
 float4 Fumen_GIAt(float2 uv)
@@ -157,7 +165,10 @@ void Reflect(int2 id : SV_DispatchThreadID)
 void Temporal(int2 id : SV_DispatchThreadID)
 {
     float2 uv;
-    if (TraceUV(id, uv)) _FumenOutput[id] = Fumen_Temporal(uv, _FumenTexel.xy, _FumenParams2.z, _FumenMisc.y > 0.5);
+    if (!TraceUV(id, uv)) return;
+    float2 info;
+    _FumenOutput[id] = Fumen_TemporalSettle(uv, _FumenTexel.xy, _FumenSettle.x, _FumenSettle.y, _FumenMisc.y > 0.5, info);
+    _FumenInfoOut[id] = info;
 }
 
 [numthreads(8, 8, 1)]

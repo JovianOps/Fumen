@@ -35,7 +35,8 @@ float3 Fumen_HitFiltered(FumenHit h, float3 p, float3 dir, float width, float ji
     // Stay on the plane of voxels that holds the surface: the next one over is another wall or its back.
     float3 axis = abs(Fumen_FaceAxis(h.face));
     float3 v = p / size;
-    v = lerp(v, floor(v) + float3(0.5, 0.5, 0.5), axis);
+    float3 plane = floor(float3(h.voxel) / (mip == 1 ? 2.0 : 1.0)) + float3(0.5, 0.5, 0.5);
+    v = lerp(v, plane, axis);
     float4 s = Fumen_LoadCone(c, mip, v, h.face);
     return s.a > 0.05 ? s.rgb / s.a : Fumen_HitRadiance(h, dir);
 }
@@ -45,8 +46,8 @@ float3 Fumen_SurfaceTraceFiltered(float3 pos, float3 n, float3 dir, float apertu
 {
     int c = Fumen_CascadeAt(pos, 1.0 + 4.0 * jitter);
     if (c >= FUMEN_CASCADES) return Fumen_Sky(dir);
-    float3 origin = pos + n * (Fumen_CascadeSize(c) * 1.02);
-    FumenHit h = Fumen_SceneTrace(origin, dir, 1000000.0, 1.5, c);
+    float3 origin = pos + n * (Fumen_CascadeSize(c) * FUMEN_START_BIAS);
+    FumenHit h = Fumen_SceneTrace(origin, dir, 1000000.0, c);
     return Fumen_HitFiltered(h, origin + dir * h.t, dir, aperture * h.t, jitter);
 }
 

@@ -20,11 +20,14 @@ namespace Fumen
         const int OriginSnap = 4; // windows move in steps, so walking does not re-voxelize every frame
 
         // Everything one camera remembers between frames.
+        const float SettledFrames = 128; // averaged once nothing in the scene changes
+
         class View
         {
-            public RTHandle faces, radiance, indirect, distance, geometry, trace, filterA, filterB, lit;
+            public RTHandle faces, radiance, indirect, coverage, distance, geometry, trace, filterA, filterB, lit;
             public RTHandle reflect, reflectFiltered, reflectOut;
             public readonly RTHandle[] scratch = new RTHandle[2], cone = new RTHandle[2], history = new RTHandle[2], reflectHistory = new RTHandle[2];
+            public readonly RTHandle[] info = new RTHandle[2], reflectInfo = new RTHandle[2]; // view depth, frames averaged
             public GraphicsBuffer faceList, faceCount;
             public readonly Vector3Int[] origin = new Vector3Int[Cascades];
             public readonly float[] size = new float[Cascades];
@@ -32,10 +35,17 @@ namespace Fumen
             public int resolution, nextCascade, ping;
             public bool historyValid;
             public Vector2Int traceSize;
+            public Matrix4x4 prevVP;
+            // Frames since something changed. The longer nothing does, the more frames are averaged.
+            public int stillLight, stillScene, stillView, seenLight = -1, seenScene = -1;
+
+            // 0 while light is changing, 1 once nothing has changed for a while. A moving object only changes the
+            // light near it, so it holds the average low instead of making the whole picture flicker.
+            public float Settled => Mathf.Min(Mathf.Clamp01((stillLight - 90) / 120f), Mathf.Clamp(0.2f + (stillScene - 180) / 120f, 0.2f, 1));
 
             public void ReleaseScene()
             {
-                foreach (var t in new[] { faces, radiance, indirect, distance, scratch[0], scratch[1], cone[0], cone[1] }) t?.Release();
+                foreach (var t in new[] { faces, radiance, indirect, coverage, distance, scratch[0], scratch[1], cone[0], cone[1] }) t?.Release();
                 faceList?.Release();
                 faceCount?.Release();
             }
@@ -43,7 +53,7 @@ namespace Fumen
             public void ReleaseScreen()
             {
                 foreach (var t in new[] { geometry, trace, filterA, filterB, lit, reflect, reflectFiltered, reflectOut,
-                             history[0], history[1], reflectHistory[0], reflectHistory[1] }) t?.Release();
+                             history[0], history[1], reflectHistory[0], reflectHistory[1], info[0], info[1], reflectInfo[0], reflectInfo[1] }) t?.Release();
             }
         }
 
@@ -53,7 +63,8 @@ namespace Fumen
             public View view;
             public Settings s;
             public TextureHandle color, depth, normals, motion, albedo, material, output;
-            public Matrix4x4 vp, invVP, viewMatrix;
+            public Matrix4x4 vp, invVP, viewMatrix, prevVP;
+            public float settled, settledView;
             public Vector4 camera, screen, texel, misc, scene, ambient, depthScale;
             public readonly Vector4[] cascade = new Vector4[Cascades];
             public bool world, historyValid, replaceAmbient, reset;
@@ -160,6 +171,15 @@ namespace Fumen
                 updates = s.surfaceUpdates,
                 reflections = s.reflections,
             };
+            view.stillLight = view.seenLight == geometry.LightVersion && !(d.rebuild >= 0 && d.reset) ? view.stillLight + 1 : 0;
+            view.stillScene = view.seenScene == geometry.Version ? view.stillScene + 1 : 0;
+            view.stillView = view.prevVP == d.vp ? view.stillView + 1 : 0;
+            view.seenLight = geometry.LightVersion;
+            view.seenScene = geometry.Version;
+            d.prevVP = d.historyValid ? view.prevVP : d.vp;
+            view.prevVP = d.vp;
+            d.settled = view.Settled;
+            d.settledView = Mathf.Min(d.settled, view.stillView / 120f);
             d.replaceAmbient = s.occludeAmbient && d.world;
             SetAmbient(d);
 
@@ -310,6 +330,7 @@ namespace Fumen
             var origin = v.origin[c];
             cmd.BeginSample("Fumen Voxelize");
             SetOrigin(cmd, origin, c, default, 0);
+            foreach (int kernel in new[] { clear, voxelize, list }) cmd.SetComputeTextureParam(scene, kernel, "_FumenCoverageRW", v.coverage);
             cmd.SetComputeTextureParam(scene, clear, "_FumenFacesRW", v.faces);
             cmd.SetComputeTextureParam(scene, clear, "_FumenDistanceRW", v.scratch[0]);
             cmd.DispatchCompute(scene, clear, groups, groups, groups);
@@ -336,7 +357,7 @@ namespace Fumen
 
             cmd.SetBufferData(v.faceCount, new[] { 0 }, 0, c, 1);
             SetOrigin(cmd, origin, c, d.prevOrigin, d.reset ? 1 : 0);
-            cmd.SetComputeTextureParam(scene, list, "_FumenFaces", v.faces);
+            cmd.SetComputeTextureParam(scene, list, "_FumenFacesRW", v.faces);
             cmd.SetComputeTextureParam(scene, list, "_FumenRadianceOut", v.radiance);
             cmd.SetComputeTextureParam(scene, list, "_FumenIndirectRW", v.indirect);
             cmd.SetComputeTextureParam(scene, list, "_FumenDistanceRW", v.distance);
@@ -360,7 +381,7 @@ namespace Fumen
             cmd.SetComputeBufferParam(scene, light, "_FumenFaceCountRO", v.faceCount);
             for (int c = 0; c < Cascades; c++)
             {
-                SetOrigin(cmd, v.origin[c], c, default, 0);
+                SetOrigin(cmd, v.origin[c], c, default, (int)(255 * d.settled));
                 cmd.DispatchCompute(scene, light, (d.s.updates + 63) / 64, 1, 1);
             }
 
@@ -389,7 +410,7 @@ namespace Fumen
             Bind(cmd, trace, d);
             cmd.SetComputeTextureParam(viewCS, trace, "_FumenColor", d.historyValid ? v.lit : d.color);
             Dispatch(cmd, trace, d, v.trace);
-            Accumulate(cmd, d, v.trace, v.history[read], v.history[write]);
+            Accumulate(cmd, d, v.trace, v.history, v.info, d.settled);
             var gi = v.history[write];
             if (d.s.denoiseRadius > 0)
                 for (int i = 0; i < d.s.denoisePasses; i++)
@@ -406,7 +427,7 @@ namespace Fumen
                 Bind(cmd, reflect, d);
                 cmd.SetComputeTextureParam(viewCS, reflect, "_FumenColor", d.historyValid ? v.lit : d.color);
                 Dispatch(cmd, reflect, d, v.reflect);
-                Accumulate(cmd, d, v.reflect, v.reflectHistory[read], v.reflectHistory[write]);
+                Accumulate(cmd, d, v.reflect, v.reflectHistory, v.reflectInfo, d.settledView);
                 Blur(cmd, d, v.reflectHistory[write], v.reflectFiltered, 1.5f, true);
                 Blur(cmd, d, v.reflectFiltered, v.reflectOut, 3f, true);
                 cmd.EndSample("Fumen Reflect");
@@ -423,12 +444,18 @@ namespace Fumen
             cmd.EndSample("Fumen Composite");
         }
 
-        void Accumulate(CommandBuffer cmd, Data d, RTHandle samples, RTHandle history, RTHandle target)
+        void Accumulate(CommandBuffer cmd, Data d, RTHandle samples, RTHandle[] history, RTHandle[] info, float settled)
         {
+            int read = d.view.ping, write = 1 - d.view.ping;
+            float least = 1 / Mathf.Max(d.s.parameters2.z, 0.001f);
             Bind(cmd, temporal, d);
             cmd.SetComputeTextureParam(viewCS, temporal, "_FumenInput", samples);
-            cmd.SetComputeTextureParam(viewCS, temporal, "_FumenHistory", history);
-            Dispatch(cmd, temporal, d, target);
+            cmd.SetComputeTextureParam(viewCS, temporal, "_FumenHistory", history[read]);
+            cmd.SetComputeTextureParam(viewCS, temporal, "_FumenInfo", info[read]);
+            cmd.SetComputeTextureParam(viewCS, temporal, "_FumenInfoOut", info[write]);
+            cmd.SetComputeMatrixParam(viewCS, "_FumenPrevVP", d.prevVP);
+            cmd.SetComputeVectorParam(viewCS, "_FumenSettle", new Vector4(Mathf.Lerp(least, Mathf.Max(least, SettledFrames), settled), 2 + 6 * settled));
+            Dispatch(cmd, temporal, d, history[write]);
         }
 
         void Blur(CommandBuffer cmd, Data d, RTHandle source, RTHandle target, float radius, bool byRoughness)
@@ -469,7 +496,7 @@ namespace Fumen
             v.ReleaseScreen();
             v.traceSize = size;
             v.historyValid = false;
-            RTHandle New(string name) => RTHandles.Alloc(size.x, size.y, colorFormat: GraphicsFormat.R16G16B16A16_SFloat, filterMode: FilterMode.Bilinear,
+            RTHandle New(string name, GraphicsFormat format = GraphicsFormat.R16G16B16A16_SFloat) => RTHandles.Alloc(size.x, size.y, colorFormat: format, filterMode: FilterMode.Bilinear,
                 wrapMode: TextureWrapMode.Clamp, enableRandomWrite: true, name: "Fumen_" + name);
             v.geometry = New("Geometry");
             v.trace = New("Trace");
@@ -483,6 +510,8 @@ namespace Fumen
             {
                 v.history[i] = New("History");
                 v.reflectHistory[i] = New("ReflectHistory");
+                v.info[i] = New("Info", GraphicsFormat.R16G16_SFloat);
+                v.reflectInfo[i] = New("ReflectInfo", GraphicsFormat.R16G16_SFloat);
             }
         }
 
@@ -493,6 +522,7 @@ namespace Fumen
             RTHandle New(string name, int x, int y, int z, GraphicsFormat format) => RTHandles.Alloc(x, y, slices: z, dimension: TextureDimension.Tex3D,
                 colorFormat: format, filterMode: FilterMode.Bilinear, wrapMode: TextureWrapMode.Clamp, enableRandomWrite: true, name: "Fumen_" + name);
             v.faces = New("Faces", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
+            v.coverage = New("Coverage", n, n, n * Faces, GraphicsFormat.R32_SInt);
             v.radiance = New("Radiance", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
             v.indirect = New("Indirect", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
             v.distance = New("Distance", n * Cascades, n, n, GraphicsFormat.R8_UInt);

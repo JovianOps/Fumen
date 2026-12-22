@@ -28,19 +28,22 @@ float3 Fumen_SphereDir(float2 u)
 
 float Fumen_Visible(float3 p, float3 dir, float maxT, int c)
 {
-    return Fumen_SceneTrace(p, dir, maxT, 1.5, c).hit ? 0.0 : 1.0;
+    return Fumen_SceneTrace(p, dir, maxT, c).hit ? 0.0 : 1.0;
 }
 
-// v: world voxel in cascade c. seed differs per face, frame changes the ray each update.
-FumenFaceLight Fumen_LightFace(int3 v, int c, int face, float3 n, float2 seed, float frame, int rays)
+// v: world voxel in cascade c. word: its Fumen_PackFace value. seed differs per face, frame changes the ray each update.
+FumenFaceLight Fumen_LightFace(int3 v, int c, int face, int word, float2 seed, float frame, int rays)
 {
     float size = Fumen_CascadeSize(c);
+    float3 n = Fumen_FaceNormal(word, face);
     float3 axis = Fumen_FaceAxis(face);
     float3 side = Fumen_FaceAxis(face < 2 ? 2 : 0);
     float3 up = cross(axis, side);
-    // Start in the voxel in front of the face, jittered over the face so shadow edges resolve over time.
+    // Start on the surface, jittered over the face so shadow edges resolve over time.
     float2 j = Fumen_Noise2(seed + float2(11.0, 3.0), frame);
-    float3 p = (float3(v) + float3(0.5, 0.5, 0.5) + axis + side * (j.x - 0.5) * 0.98 + up * (j.y - 0.5) * 0.98) * size;
+    float3 across = side * (j.x - 0.5) * 0.98 + up * (j.y - 0.5) * 0.98;
+    float3 onPlane = across + axis * clamp((Fumen_FaceOffset(word) - dot(across, n)) / dot(axis, n), -0.5, 0.5);
+    float3 p = (float3(v) + float3(0.5, 0.5, 0.5) + onPlane + n * FUMEN_START_BIAS) * size;
 
     FumenFaceLight o;
     o.direct = Fumen_Ambient();
@@ -71,7 +74,7 @@ FumenFaceLight Fumen_LightFace(int3 v, int c, int face, float3 n, float2 seed, f
         float f = frame * float(rays) + float(r);
         float2 u = Fumen_Noise2(seed, f);
         float3 dir = Fumen_CosineDir(u, n);
-        o.indirect += Fumen_HitRadiance(Fumen_SceneTrace(p, dir, 1000000.0, 1.5, c), dir);
+        o.indirect += Fumen_HitRadiance(Fumen_SceneTrace(p, dir, 1000000.0, c), dir);
     }
     o.indirect /= float(max(rays, 1));
     return o;

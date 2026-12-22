@@ -1,8 +1,10 @@
 // Fumen mesh voxelization: writes triangle surfaces into the surface cache, including geometry
 // the camera has never seen. Include after fumen_lang.h and fumen_voxel.h. The adapter defines:
-//   void Fumen_WriteSurface(int3 texel, float3 normal)   texel is already wrapped
+//   void Fumen_WriteSurface(int3 texel, float3 normal, float offset, float coverage)   texel is already wrapped;
+//       offset = distance of the surface from the voxel center along the normal, in voxels.
+//       coverage = part of the voxel's cross section this triangle fills, 0..1
 // One thread per triangle. The triangle is projected on its dominant axis, and each covered cell of
-// that plane writes the voxel the surface passes through. Cost per triangle <= resolution^2 cells.
+// that plane writes the voxels the surface passes through. Cost per triangle <= resolution^2 cells.
 #ifndef FUMEN_VOXELIZE
 #define FUMEN_VOXELIZE
 
@@ -26,6 +28,14 @@ float Fumen_Edge(float2 p, float2 a, float2 b)
 {
     float2 e = b - a;
     return (e.x * (p.y - a.y) - e.y * (p.x - a.x)) / max(length(e), 0.000001);
+}
+
+// Rough share of the cell around p that the triangle fills, 0 when it is too far to count. Slightly under half a
+// cell, so an edge on a cell boundary does not spill into the next cell and block rays there.
+float Fumen_CellShare(float2 p, float2 a, float2 b, float2 c, float side)
+{
+    float d = min(min(side * Fumen_Edge(p, a, b), side * Fumen_Edge(p, b, c)), side * Fumen_Edge(p, c, a));
+    return d < -0.49 ? 0.0 : min(d + 0.5, 1.0);
 }
 
 // a, b, c in stable world space. origin / n describe the voxel window (see fumen_voxel.h).
@@ -53,20 +63,42 @@ void Fumen_VoxelizeTriangle(float3 a, float3 b, float3 c, float voxelSize, int3 
     float w0 = min(min(A.z, B.z), C.z);
     float w1 = max(max(A.z, B.z), C.z);
 
+    // Small triangles reach cells they barely touch. Scaling the shares to the real area keeps a surface's
+    // coverage right no matter how finely it is split.
+    float area = 0.5 * abs((B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x));
+    float scale = 1.0;
+    if ((u1 - u0 + 1) * (v1 - v0 + 1) <= 64)
+    {
+        float sum = 0.0;
+        FUMEN_LOOP for (int i = u0; i <= u1; i++)
+            FUMEN_LOOP for (int j = v0; j <= v1; j++)
+                sum += Fumen_CellShare(float2(float(i) + 0.5, float(j) + 0.5), A.xy, B.xy, C.xy, side);
+        scale = min(area / max(sum, 0.0001), 1.0);
+    }
+
     FUMEN_LOOP for (int u = u0; u <= u1; u++)
     {
         FUMEN_LOOP for (int v = v0; v <= v1; v++)
         {
             float2 p = float2(float(u) + 0.5, float(v) + 0.5);
-            // Keep cells whose center is within half a cell of the triangle. Slightly under half, so an edge
-            // on a cell boundary does not spill into the next cell and block rays there.
-            if (side * Fumen_Edge(p, A.xy, B.xy) < -0.49) continue;
-            if (side * Fumen_Edge(p, B.xy, C.xy) < -0.49) continue;
-            if (side * Fumen_Edge(p, C.xy, A.xy) < -0.49) continue;
-            float w = clamp(A.z - (N.x * (p.x - A.x) + N.y * (p.y - A.y)) / N.z, w0, w1);
-            int3 q = Fumen_FromDominant(int3(u, v, int(floor(w))), axis);
-            if (Fumen_InWindow(q, origin, n))
-                Fumen_WriteSurface(Fumen_Wrap(q, n), nrm);
+            float share = Fumen_CellShare(p, A.xy, B.xy, C.xy, side) * scale;
+            if (share <= 0.0) continue;
+            float w = A.z - (N.x * (p.x - A.x) + N.y * (p.y - A.y)) / N.z;
+            // A sloped surface crosses up to three voxels of this column. Rays test the real plane, so a voxel
+            // left out here would be a hole.
+            float slope = 0.49 * (abs(N.x) + abs(N.y)) / abs(N.z);
+            float b0 = clamp(w - slope, w0, w1);
+            float b1 = clamp(w + slope, w0, w1);
+            int d1 = int(floor(b1));
+            FUMEN_LOOP for (int d = int(floor(b0)); d <= d1; d++)
+            {
+                int3 q = Fumen_FromDominant(int3(u, v, d), axis);
+                if (Fumen_InWindow(q, origin, n))
+                {
+                    float part = b1 - b0 < 0.001 ? 1.0 : (min(b1, float(d) + 1.0) - max(b0, float(d))) / (b1 - b0);
+                    Fumen_WriteSurface(Fumen_Wrap(q, n), nrm, (w - float(d) - 0.5) * N.z, share * part);
+                }
+            }
         }
     }
 }

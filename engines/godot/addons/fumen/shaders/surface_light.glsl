@@ -11,7 +11,7 @@
 #include "core/fumen_surface.h"
 
 layout(local_size_x = 64) in;
-layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade
+layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade, prev_origin.w how settled the light is, 0..255
 layout(set = 1, binding = 0, r32i) uniform iimage3D indirect_img;
 layout(set = 1, binding = 1, std430) restrict readonly buffer Faces { int count[4]; int faces[]; };
 layout(set = 1, binding = 2, std430) restrict readonly buffer Lights { vec4 lights[]; }; // position, range; color, decay; spot direction, cos angle; 1/spot softness
@@ -68,13 +68,16 @@ void main()
     ivec3 origin = Fumen_CascadeOrigin(c);
     ivec3 v = origin + Fumen_Wrap(texel - origin, n);
     vec2 seed = vec2(texel.xy) + vec2(float(texel.z) * 13.0 + float(face) * 71.0, float(texel.z) * 7.0);
-    FumenFaceLight l = Fumen_LightFace(v, c, face, Fumen_FaceNormal(packed_surface), seed, frame.misc.x, int(frame.scene.z));
+    FumenFaceLight l = Fumen_LightFace(v, c, face, packed_surface, seed, frame.misc.x, int(frame.scene.z));
 
+    // Unchanged light averages over more and more visits until it stands still.
+    float keep = exp(-3.0 * float(push.prev_origin.w) / 255.0);
+    vec2 dither = Fumen_Noise2(seed.yx + 17.0, frame.misc.x);
     int old_indirect = imageLoad(indirect_img, slot).r;
     int old_radiance = imageLoad(radiance_img, slot).r;
-    vec3 indirect = old_indirect == 0 ? l.indirect : mix(Fumen_UnpackRadiance(old_indirect), l.indirect, 0.12);
+    vec3 indirect = old_indirect == 0 ? l.indirect : mix(Fumen_UnpackRadiance(old_indirect), l.indirect, max(0.2 * keep, 0.03));
     vec3 radiance = instances[instance * 5 + 3].rgb * (l.direct + indirect) + instances[instance * 5 + 4].rgb;
-    if (old_radiance != 0) radiance = mix(Fumen_UnpackRadiance(old_radiance), radiance, 0.35);
-    imageStore(indirect_img, slot, ivec4(Fumen_PackRadiance(indirect)));
-    imageStore(radiance_img, slot, ivec4(Fumen_PackRadiance(radiance)));
+    if (old_radiance != 0) radiance = mix(Fumen_UnpackRadiance(old_radiance), radiance, max(0.5 * keep, 0.05));
+    imageStore(indirect_img, slot, ivec4(Fumen_PackRadianceDithered(indirect, dither.x)));
+    imageStore(radiance_img, slot, ivec4(Fumen_PackRadianceDithered(radiance, dither.y)));
 }
