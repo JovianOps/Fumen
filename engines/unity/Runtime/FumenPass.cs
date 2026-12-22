@@ -179,7 +179,7 @@ namespace Fumen
             d.prevVP = d.historyValid ? view.prevVP : d.vp;
             view.prevVP = d.vp;
             d.settled = view.Settled;
-            d.settledView = Mathf.Min(d.settled, view.stillView / 120f);
+            d.settledView = Mathf.Min(d.settled, Mathf.Max(0.15f, view.stillView / 120f));
             d.replaceAmbient = s.occludeAmbient && d.world;
             SetAmbient(d);
 
@@ -524,7 +524,7 @@ namespace Fumen
             v.faces = New("Faces", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
             v.coverage = New("Coverage", n, n, n * Faces, GraphicsFormat.R32_SInt);
             v.radiance = New("Radiance", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
-            v.indirect = New("Indirect", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
+            v.indirect = New("Indirect", n * Cascades, n, n * Faces * 2, GraphicsFormat.R32_SInt);
             v.distance = New("Distance", n * Cascades, n, n, GraphicsFormat.R8_UInt);
             for (int i = 0; i < 2; i++)
             {

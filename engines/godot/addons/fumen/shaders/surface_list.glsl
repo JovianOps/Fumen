@@ -41,6 +41,7 @@ void main()
         {
             imageStore(radiance_img, t, ivec4(0));
             imageStore(indirect_img, t, ivec4(0));
+            imageStore(indirect_img, t + ivec3(0, 0, 6 * n), ivec4(0)); // age
         }
         if (!used) continue;
         present |= 1 << f;

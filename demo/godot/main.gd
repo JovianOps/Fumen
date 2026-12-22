@@ -1,8 +1,7 @@
-extends Node3D
-## Palace benchmark. Keys: 1 to 4 lighting, B benchmark, M moving statue, H hide text, Esc quit.
+extends "res://stage.gd"
+## Palace benchmark. Keys: 1 to 4 lighting, B benchmark, G game, M moving statue, H hide text, Esc quit.
 ## Hold the right mouse button to look around, WASD/QE to fly, Shift to go faster.
 
-const MODES := ["No GI (flat ambient)", "Fumen", "Fumen, no reflections", "Godot SDFGI"]
 const SPOTS := [ # name, position, target
 	["Courtyard", Vector3(0, 1.8, 12.5), Vector3(0, 4.0, -4)],
 	["Lower gallery", Vector3(-11.6, 1.8, 14.5), Vector3(-11.9, 2.2, -10)],
@@ -10,46 +9,16 @@ const SPOTS := [ # name, position, target
 	["Upper gallery", Vector3(12.0, 8.0, -13.5), Vector3(5.0, 6.5, 6)],
 ]
 
-var env := Environment.new()
-var sun := DirectionalLight3D.new()
-var cam := Camera3D.new()
-var fumen := FumenEffect.new()
-var geometry := FumenGeometry.new()
 var text := Label.new()
-var mover: Node3D
 var moving := false
-var mode := 0
 var running := false
-var triangles := 0
-var objects := 0
 var report := ""
 var smooth := 0.0
 var time := 0.0
 
 
 func _ready() -> void:
-	_build()
-	env.background_mode = Environment.BG_SKY
-	env.sky = Sky.new()
-	env.sky.sky_material = ProceduralSkyMaterial.new()
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
-	env.tonemap_mode = Environment.TONE_MAPPER_AGX
-	env.tonemap_exposure = 1.3
-	env.sdfgi_use_occlusion = true
-	var world := WorldEnvironment.new()
-	world.environment = env
-	world.compositor = Compositor.new()
-	world.compositor.compositor_effects = [fumen]
-	add_child(world)
-	sun.rotation_degrees = Vector3(-52, 28, 0)
-	sun.light_energy = 4.0
-	sun.light_angular_distance = 0.53
-	sun.shadow_enabled = true
-	sun.directional_shadow_max_distance = 60
-	add_child(sun)
-	cam.fov = 75
-	add_child(cam)
-	add_child(geometry)
+	_setup()
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	text.position = Vector2(16, 12)
@@ -57,7 +26,6 @@ func _ready() -> void:
 	text.add_theme_constant_override("outline_size", 8)
 	text.add_theme_color_override("font_outline_color", Color.BLACK)
 	layer.add_child(text)
-	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 	_go(0)
 	_set_mode(1)
 	if "bench" in OS.get_cmdline_user_args():
@@ -65,53 +33,9 @@ func _ready() -> void:
 		get_tree().quit()
 
 
-func _build() -> void:
-	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://palace/layout.json"))
-	var materials := {}
-	for key: String in data.materials:
-		var v: Array = data.materials[key]
-		var m := StandardMaterial3D.new()
-		m.albedo_color = Color(v[0], v[1], v[2]).linear_to_srgb()
-		m.metallic = v[3]
-		m.roughness = v[4]
-		materials[key] = m
-	for item: Array in data.items:
-		var node := MeshInstance3D.new()
-		node.mesh = load("res://palace/%s.obj" % item[0])
-		for s in node.mesh.get_surface_count():
-			node.set_surface_override_material(s, materials[item[1]])
-			triangles += node.mesh.surface_get_array_index_len(s) / 3
-		node.position = Vector3(item[2], item[3], item[4])
-		node.rotation_degrees.y = item[5]
-		node.gi_mode = GeometryInstance3D.GI_MODE_STATIC
-		add_child(node)
-		objects += 1
-		if item[0] == "statue" and mover == null:
-			mover = node
-
-
 func _go(i: int) -> void:
 	cam.position = SPOTS[i][1]
 	cam.look_at(SPOTS[i][2])
-
-
-func _set_mode(m: int) -> void:
-	mode = m
-	var on := m == 1 or m == 2
-	fumen.enabled = on
-	fumen.reflections = m == 1
-	geometry.albedo_pass = on
-	env.sdfgi_enabled = m == 3
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED if on else Environment.AMBIENT_SOURCE_BG
-
-
-func _gpu_ms() -> float:
-	var total := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
-	for view: Node in geometry.get_children(true): # Fumen's color pass is a second small view
-		if view is SubViewport:
-			RenderingServer.viewport_set_measure_render_time(view.get_viewport_rid(), true)
-			total += RenderingServer.viewport_get_measured_render_time_gpu(view.get_viewport_rid())
-	return total
 
 
 func _process(delta: float) -> void:
@@ -122,7 +46,7 @@ func _process(delta: float) -> void:
 	smooth = lerpf(smooth, _gpu_ms(), 0.05)
 	if not running:
 		_fly(delta)
-		text.text = "%s   GPU %.2f ms   %d fps\n%s   %d x %d\n%d objects, %.1f M triangles\n1-4 lighting   F1-F4 views   B benchmark   M moving statue%s   H hide   Esc quit\n%s" % [
+		text.text = "%s   GPU %.2f ms   %d fps\n%s   %d x %d\n%d objects, %.1f M triangles\n1-4 lighting   F1-F4 views   B benchmark   M moving statue%s   H hide   G play the game   Esc quit\n%s" % [
 				MODES[mode], smooth, Engine.get_frames_per_second(), RenderingServer.get_video_adapter_name(),
 				get_viewport().size.x, get_viewport().size.y, objects, triangles / 1e6, " (on)" if moving else "", report]
 
@@ -149,6 +73,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_M: moving = not moving
 			KEY_H: text.visible = not text.visible
 			KEY_B: _benchmark()
+			KEY_G: get_tree().change_scene_to_file("res://game.tscn")
 			KEY_ESCAPE: get_tree().quit()
 
 

@@ -277,7 +277,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 		reflection = _texture(buffers, &"reflect_out", tsize)
 		_dispatch("reflect", gbuffer + [_tex(2, _linear, lit if history_valid else color), _tex(3, _point, velocity), _img(4, raw), _tex(5, _point, geometry), _tex(6, _linear, _cone[0]), _tex(7, _linear, _cone[1])], groups, scene_set)
 		_dispatch("temporal", gbuffer + [_tex(2, _point, velocity), _tex(3, _point, raw), _tex(4, _linear, ra if _ping else rb), _img(5, rb if _ping else ra),
-				_tex(6, _point, ria if _ping else rib), _img(7, rib if _ping else ria)], groups, [], _settle(minf(_settled(), _still_view / 120.0)))
+				_tex(6, _point, ria if _ping else rib), _img(7, rib if _ping else ria)], groups, [], _settle(minf(_settled(), maxf(0.15, _still_view / 120.0))))
 		for i in 2:
 			var push := PackedFloat32Array([1.5 * (1 << i), 1, 0, 0, 0, 0, 0, 0])
 			_dispatch("denoise", gbuffer + [_tex(2, _point, (rb if _ping else ra) if i == 0 else smooth), _img(3, smooth if i == 0 else reflection), _tex(4, _point, geometry)], groups, [], push.to_byte_array())
@@ -316,7 +316,9 @@ func _create_scene(n: int) -> void:
 	fmt.width = n * CASCADES
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_radiance = _rd.texture_create(fmt, RDTextureView.new())
+	fmt.depth = n * FACES * 2 # the back half counts how often each face was lit
 	_indirect = _rd.texture_create(fmt, RDTextureView.new())
+	fmt.depth = n * FACES
 	fmt.format = RenderingDevice.DATA_FORMAT_R8_UINT
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	fmt.depth = n

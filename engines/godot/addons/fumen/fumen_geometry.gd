@@ -412,6 +412,8 @@ func _update_albedo_pass() -> void:
 	_albedo_viewport.size = (Vector2i(size * albedo_scale)).max(Vector2i(2, 2))
 	for property: StringName in [&"projection", &"fov", &"size", &"near", &"far", &"keep_aspect", &"h_offset", &"v_offset", &"frustum_offset", &"cull_mask", &"global_transform"]:
 		_albedo_camera.set(property, camera.get(property))
+	# The node would only pass its new transform on during the next frame, one frame behind the main camera.
+	RenderingServer.camera_set_transform(_albedo_camera.get_camera_rid(), camera.get_camera_transform())
 	RenderingServer.call_on_render_thread(_set_albedo.bind(_albedo_viewport.get_texture().get_rid(), camera.get_camera_transform()))
 
 
@@ -437,7 +439,8 @@ func _upload_lighting() -> void:
 	var eye := camera.global_position if camera else Vector3.ZERO
 	var near := []
 	for light in _locals:
-		if light.is_visible_in_tree() and light.light_energy > 0.0:
+		# Bake mode Disabled means "no GI" in Godot. Use it for flashes too short to bounce.
+		if light.is_visible_in_tree() and light.light_energy > 0.0 and light.light_bake_mode != Light3D.BAKE_DISABLED:
 			near.append([light.global_position.distance_squared_to(eye), light])
 	if near.size() > MAX_LIGHTS:
 		near.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])

@@ -125,6 +125,7 @@ void List(int3 id : SV_DispatchThreadID)
         {
             _FumenRadianceOut[t] = 0;
             _FumenIndirectRW[t] = 0;
+            _FumenIndirectRW[t + int3(0, 0, 6 * n)] = 0; // age
         }
         if (!used) continue;
         present |= 1 << f;
@@ -185,14 +186,18 @@ void Light(int3 id : SV_DispatchThreadID)
     float2 seed = float2(texel.xy) + float2(texel.z * 13.0 + face * 71.0, texel.z * 7.0);
     FumenFaceLight l = Fumen_LightFace(v, c, face, word, seed, _FumenMisc.x, (int)_FumenScene.z);
 
-    // Unchanged light averages over more and more visits until it stands still.
+    // Unchanged light averages over more and more visits until it stands still. New faces start with short averages.
+    int3 ageSlot = slot + int3(0, 0, 6 * n);
+    int age = min(_FumenIndirectRW[ageSlot] + 1, 255);
+    _FumenIndirectRW[ageSlot] = age;
+    float young = 2.0 / (age + 1);
     float keep = exp(-3.0 * _FumenPrevOrigin.w / 255.0);
     float2 dither = Fumen_Noise2(seed.yx + 17.0, _FumenMisc.x);
     int oldIndirect = _FumenIndirectRW[slot];
     int oldRadiance = _FumenRadianceRW[slot];
-    float3 indirect = oldIndirect == 0 ? l.indirect : lerp(Fumen_UnpackRadiance(oldIndirect), l.indirect, max(0.2 * keep, 0.03));
+    float3 indirect = oldIndirect == 0 ? l.indirect : lerp(Fumen_UnpackRadiance(oldIndirect), l.indirect, max(max(0.2 * keep, 0.01), young));
     float3 radiance = _FumenInstances[instance * 5 + 3].rgb * (l.direct + indirect) + _FumenInstances[instance * 5 + 4].rgb;
-    if (oldRadiance != 0) radiance = lerp(Fumen_UnpackRadiance(oldRadiance), radiance, max(0.5 * keep, 0.05));
+    if (oldRadiance != 0) radiance = lerp(Fumen_UnpackRadiance(oldRadiance), radiance, max(max(0.5 * keep, 0.03), young));
     _FumenIndirectRW[slot] = Fumen_PackRadianceDithered(indirect, dither.x);
     _FumenRadianceRW[slot] = Fumen_PackRadianceDithered(radiance, dither.y);
 }

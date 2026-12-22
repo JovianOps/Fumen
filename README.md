@@ -66,7 +66,8 @@ Requires Godot 4.3+ and the Forward+ renderer. Tested on 4.8 with D3D12.
 2. Add a Compositor to a WorldEnvironment or Camera3D, then add a `FumenEffect` to its effects.
 3. Add one `FumenGeometry` node to the scene. Without it only light visible on screen bounces.
 4. For realistic shadow edges, set the sun's **Angular Distance** to 0.53 and give lamps a **Size**. Godot draws the soft edges (about 1 ms or more per light on a GTX 1650) and Fumen's bounce light follows the same sizes.
-5. Set the environment's ambient light and reflected light to **Disabled**. Fumen then lights the scene with the sky, blocked by walls. With ambient light on, the engine adds it everywhere and Fumen leaves the sky out.
+5. Put things too small for the voxels that move all the time, such as a held gun or bullets, on a render layer that `FumenGeometry.layers` leaves out. They still receive bounce light and cast shadows. Set a flash's **Bake Mode** to Disabled.
+6. Set the environment's ambient light and reflected light to **Disabled**. Fumen then lights the scene with the sky, blocked by walls. With ambient light on, the engine adds it everywhere and Fumen leaves the sky out.
 
 ## Benchmark scene
 
@@ -74,9 +75,11 @@ Requires Godot 4.3+ and the Forward+ renderer. Tested on 4.8 with D3D12.
 
 1. Run `python demo/setup.py` (needs numpy).
 2. Open `demo/godot` in Godot and press F5. The first import takes a few minutes.
-3. Keys: `1` no GI, `2` Fumen, `3` Fumen without reflections, `4` Godot's SDFGI, `F1` to `F4` views, `B` benchmark, `M` moving statue. Hold the right mouse button to look, WASD to fly. GPU time is on screen.
+3. Keys: `1` no GI, `2` Fumen, `3` Fumen without reflections, `4` Godot's SDFGI, `F1` to `F4` views, `B` benchmark, `M` moving statue, `G` game. Hold the right mouse button to look, WASD to fly. GPU time is on screen.
 
 `B` takes about two minutes and writes `demo/godot/results/benchmark.csv` with a screenshot of every view. After changing the addon, run `setup.py` again.
+
+`G` starts a small shooter in the same palace: break eight statues that rush you when you look away. Lamps, vases and debris can be shot too. The lamps are emissive meshes without a light, so Fumen does all their lighting, and it goes out when they break. It runs at about 13 to 14 ms per frame on a GTX 1650.
 
 GTX 1650, 1080p, whole frame on the GPU:
 
@@ -125,11 +128,11 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 | Max Triangles | 2,000,000 (Unity 500,000) | Godot and Unity |
 | LOD Error | 0.05 m | Godot. The voxels read simplified meshes that stray at most this far |
 | Checks Per Frame | 256 | Objects checked for changes per frame; moving ones are checked every frame |
-| Albedo Pass / Scale | On / 0.5 | Godot, on `FumenGeometry`. Off flattens textures in bounce light |
+| Albedo Pass / Scale | On / 0.5 | Godot, on `FumenGeometry`. Off flattens textures in bounce light. Scale 1 gives sharper texture edges in the shade for about 1.3 ms |
 | Occlude Ambient | On | Unity. Replaces the engine's ambient light with the same light blocked by walls |
 | World Steps, Voxel Decay, Shadow Steps, Voxel Albedo | 48, 0.97, 16, 0.5 | Unreal only |
 
-At the defaults the grids reach 128 m from the camera and use about 100 MB of video memory per camera in Godot and Unity. Memory grows with the cube of the voxel resolution.
+At the defaults the grids reach 128 m from the camera and use about 120 MB of video memory per camera in Godot and Unity. Memory grows with the cube of the voxel resolution.
 
 ### Cost
 
