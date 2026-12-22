@@ -31,7 +31,7 @@ Unreal still uses the older two-grid cache with one directional light and one bo
 
 ### Unity
 
-Requires Unity 6000.0+, URP 17, and RenderGraph.
+Requires Unity 6000.0+, URP 17, and RenderGraph. Tested on 6000.3 with D3D12.
 
 1. In Package Manager, choose **Add package from disk** and select `engines/unity/package.json`. A Git URL can use `?path=/engines/unity`.
 2. On the URP Renderer asset, choose **Add Renderer Feature** → **Fumen Feature**.
@@ -59,12 +59,13 @@ Requires Unreal Engine 4.27, deferred shading, and the D3D11/D3D12 (SM5) rendere
 
 ### Godot
 
-Requires Godot 4.3+ and the Forward+ renderer.
+Requires Godot 4.3+ and the Forward+ renderer. Tested on 4.8 with D3D12.
 
 1. Copy `engines/godot/addons/fumen` to `res://addons/fumen`.
 2. Add a Compositor to a WorldEnvironment or Camera3D, then add a `FumenEffect` to its effects.
 3. Add one `FumenGeometry` node to the scene. Without it only light visible on screen bounces.
-4. Set the environment's ambient light and reflected light to **Disabled**. Fumen then lights the scene with the sky, blocked by walls. With ambient light on, the engine adds it everywhere and Fumen leaves the sky out.
+4. For realistic shadow edges, set the sun's **Angular Distance** to 0.53 and give lamps a **Size**. Godot draws the soft edges (about 1 ms or more per light on a GTX 1650) and Fumen's bounce light follows the same sizes.
+5. Set the environment's ambient light and reflected light to **Disabled**. Fumen then lights the scene with the sky, blocked by walls. With ambient light on, the engine adds it everywhere and Fumen leaves the sky out.
 
 ## Settings
 
@@ -97,7 +98,19 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 
 At the defaults the grids reach 128 m from the camera and use about 100 MB of video memory per camera in Godot and Unity. Memory grows with the cube of the voxel resolution.
 
-@@PERF@@
+### Cost
+
+Measured on a GTX 1650 at 1080p with the defaults, in a small test room:
+
+| | Godot 4.8 | Unity 6000.3 |
+|---|---:|---:|
+| Everything | 3.7 ms | 3.8 ms |
+| Without reflections | 2.9 ms | 3.0 ms |
+| Everything at 720p | 1.9 ms | 1.4 ms |
+| Adding an object while running | 1 to 2 ms CPU, once | no visible spike |
+
+Godot numbers are GPU timestamps, and its color pass adds about 0.35 ms on top. Unity numbers are the change in total frame time.
+
 ## Adding an engine
 
 Define the adapter functions required by the headers in `core/`. For example, `fumen_trace.h` requires functions for positions, normals, scene color, projection, view depth, and voxel sampling. Include `fumen_lang.h` before the stage headers. Define `FUMEN_GLSL` before including the headers in a GLSL adapter.
@@ -117,13 +130,14 @@ The check verifies the generated engine copies and enforces the shared shader-la
 
 ## Limitations
 
-- The finest voxels are 0.25 m. Smaller details off screen are blocky or missing in reflections and bounce light, and walls thinner than that can let through a faint line of light at the edges.
+- The finest voxels are 0.25 m. Smaller details off screen are blocky or missing in reflections and bounce light. Corners next to a wall thinner than a voxel can look slightly dark, which is what keeps sunlight from leaking through it.
 - There is a visible change in bounce light where one grid hands over to the next, about 8 m from the camera.
 - Changes in light take around 40 frames to settle.
 - Off-screen surfaces use one average color per material. Metals are treated as diffuse there.
 - Skinned meshes, terrain, multimeshes and particles receive light but do not bounce it off screen.
 - Only the brightest or main directional light and the 32 nearest lamps feed the cache. Area lights are ignored.
 - Godot: the color pass draws opaque objects a second time, for one viewport. Unity draws them a second time for every camera.
+- Direct light and its shadows come from the engine. URP has no light size, so its shadow edges are equally sharp at every distance.
 - Unity needs D3D, Vulkan, Metal or a console; OpenGL and WebGL are not supported.
 - Unreal uses camera reprojection without per-object motion vectors, and runs after translucency.
 - A Godot `FumenEffect` stores one history per effect, so viewports should not share one.

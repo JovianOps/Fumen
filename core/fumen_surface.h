@@ -85,6 +85,14 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, float escape, i
                     h.face = f;
                 }
             }
+            // A wall thinner than the voxel a ray starts in: the start may be on either side of it, so what the
+            // ray would see is unknown. Black keeps the lit outside of a wall out of a closed room.
+            if (k == 0 && h.face >= 0 && ((d >> (h.face ^ 1)) & 1) != 0)
+            {
+                h.face = -1;
+                h.hit = true;
+                return h;
+            }
             h.hit = h.face >= 0 || h.t > escapeT;
             if (h.hit) return h;
             d = 1;

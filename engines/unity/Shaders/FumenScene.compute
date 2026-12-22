@@ -41,11 +41,12 @@ void Clear(int3 id : SV_DispatchThreadID)
 
 static int s_instance;
 static bool s_twoSided;
+static bool s_emissive;
 
 void WriteFace(int3 texel, float3 normal)
 {
     // Max keeps the winner stable when several triangles share a voxel.
-    InterlockedMax(_FumenFacesRW[Fumen_FaceTexel(texel, _FumenOrigin.w, Fumen_FaceOf(normal))], Fumen_PackFace(s_instance, normal));
+    InterlockedMax(_FumenFacesRW[Fumen_FaceTexel(texel, _FumenOrigin.w, Fumen_FaceOf(normal))], Fumen_PackFace(s_instance, s_emissive, normal));
 }
 
 void Fumen_WriteSurface(int3 texel, float3 normal)
@@ -71,6 +72,7 @@ void Voxelize(int3 group : SV_GroupID, int3 local : SV_GroupThreadID)
     if (local.x >= chunk.y) return;
     s_instance = chunk.w;
     s_twoSided = _FumenInstances[s_instance * 5 + 4].w >= 2;
+    s_emissive = any(_FumenInstances[s_instance * 5 + 4].rgb > 0);
     bool flip = _FumenInstances[s_instance * 5 + 3].w < 0;
     int i = chunk.x + local.x * 3;
     Fumen_VoxelizeTriangle(ToWorld(i), ToWorld(i + (flip ? 2 : 1)), ToWorld(i + (flip ? 1 : 2)),
@@ -124,6 +126,7 @@ void List(int3 id : SV_DispatchThreadID)
 float4 Fumen_Sun() { return _FumenSunDir; }
 float3 Fumen_SunColor() { return _FumenSunColor.rgb; }
 float3 Fumen_Ambient() { return _FumenAmbient.rgb; }
+float Fumen_LocalLightRadius(int i) { return 0; } // URP lamps have no size
 int Fumen_LocalLightCount() { return (int)_FumenScene.w; }
 
 // Same falloff as URP's RealtimeLights.hlsl.

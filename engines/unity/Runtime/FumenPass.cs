@@ -126,6 +126,7 @@ namespace Fumen
             if (view.resolution != s.voxelResolution) CreateScene(view, s.voxelResolution);
             view.ping ^= 1;
 
+            DrawMaterials(rg, frameData, size, out var albedo, out var material);
             using var builder = rg.AddUnsafePass<Data>("Fumen", out var d);
             d.pass = this;
             d.view = view;
@@ -166,7 +167,8 @@ namespace Fumen
             d.depth = res.cameraDepthTexture;
             d.normals = res.cameraNormalsTexture;
             d.motion = res.motionVectorColor;
-            DrawMaterials(rg, frameData, size, out d.albedo, out d.material);
+            d.albedo = albedo;
+            d.material = material;
             var outDesc = rg.GetTextureDesc(d.color);
             outDesc.name = "Fumen_Output";
             outDesc.clearBuffer = false;

@@ -17,6 +17,7 @@ layout(set = 1, binding = 5, std430) restrict readonly buffer Instances { vec4 i
 
 int instance;
 bool two_sided;
+bool emissive;
 
 #include "core/fumen_surface_pack.h"
 
@@ -24,7 +25,7 @@ void WriteFace(ivec3 texel, vec3 normal)
 {
     int n = int(frame.scene.x);
     // Max keeps the winner stable when several triangles share a voxel.
-    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, texel.z + Fumen_FaceOf(normal) * n), Fumen_PackFace(instance, normal));
+    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, texel.z + Fumen_FaceOf(normal) * n), Fumen_PackFace(instance, emissive, normal));
 }
 
 void Fumen_WriteSurface(ivec3 texel, vec3 normal)
@@ -50,6 +51,7 @@ void main()
     if (t >= chunk.y) return;
     instance = chunk.w;
     two_sided = instances[instance * 5 + 4].w >= 2.0;
+    emissive = dot(instances[instance * 5 + 4].rgb, vec3(1.0)) > 0.0;
     bool flip = instances[instance * 5 + 3].w < 0.0;
     int i = chunk.x + t * 3;
     vec3 a = World(i, chunk.z);

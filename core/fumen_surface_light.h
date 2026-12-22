@@ -1,11 +1,12 @@
 // Fumen surface cache lighting: relights one voxel face with the sun, local lights, emission and light
 // bounced from the rest of the cache. Reading the cache back is what gives multiple bounces.
 // Include after fumen_surface.h. The adapter defines:
-//   float4 Fumen_Sun()                 xyz toward the sun
+//   float4 Fumen_Sun()                 xyz toward the sun, w = tangent of its angular radius
 //   float3 Fumen_SunColor()            outgoing diffuse radiance = albedo * color * N.L
 //   int    Fumen_LocalLightCount()
 //   float3 Fumen_LocalLight(int i, float3 p, out float3 toLight, out float dist)
 //                                      color * attenuation at p, same convention as Fumen_SunColor
+//   float  Fumen_LocalLightRadius(int i)   size of the lamp in world units, 0 = point
 //   float3 Fumen_Ambient()             flat ambient the engine already adds to visible surfaces, else 0
 #ifndef FUMEN_SURFACE_LIGHT
 #define FUMEN_SURFACE_LIGHT
@@ -15,6 +16,14 @@ struct FumenFaceLight
     float3 direct;
     float3 indirect;
 };
+
+// Random point on a unit sphere. Aiming shadow rays at it gives lights a size, so shadows soften with distance.
+float3 Fumen_SphereDir(float2 u)
+{
+    float z = 1.0 - 2.0 * u.x;
+    float r = sqrt(max(1.0 - z * z, 0.0));
+    return float3(r * cos(6.2831853 * u.y), r * sin(6.2831853 * u.y), z);
+}
 
 float Fumen_Visible(float3 p, float3 dir, float maxT, int c)
 {
@@ -36,7 +45,8 @@ FumenFaceLight Fumen_LightFace(int3 v, int c, int face, float3 n, float2 seed, f
     o.direct = Fumen_Ambient();
     o.indirect = float3(0.0, 0.0, 0.0);
 
-    float3 sun = Fumen_Sun().xyz;
+    float3 aim = Fumen_SphereDir(Fumen_Noise2(seed + float2(29.0, 17.0), frame));
+    float3 sun = normalize(Fumen_Sun().xyz + aim * Fumen_Sun().w);
     float ndl = dot(n, sun);
     float3 sunColor = Fumen_SunColor();
     if (ndl > 0.0 && max(max(sunColor.r, sunColor.g), sunColor.b) > 0.0)
@@ -50,7 +60,9 @@ FumenFaceLight Fumen_LightFace(int3 v, int c, int face, float3 n, float2 seed, f
         float3 color = Fumen_LocalLight(i, p, toLight, dist);
         float nl = dot(n, toLight);
         if (nl <= 0.0 || max(max(color.r, color.g), color.b) < 0.0005) continue;
-        o.direct += color * (nl * Fumen_Visible(p, toLight, dist - size, c));
+        float3 target = toLight * dist + aim * Fumen_LocalLightRadius(i);
+        float reach = max(length(target), 0.0001);
+        o.direct += color * (nl * Fumen_Visible(p, target / reach, reach - size, c));
     }
 
     FUMEN_LOOP for (int r = 0; r < rays; r++)

@@ -225,7 +225,8 @@ func _write(e: Entry, i: int, t: Transform3D) -> void:
 	values.append_array(_material(e.node.get_active_material(e.surfaces[i]), b.determinant() < 0.0))
 	if _data.slice(o, o + FLOATS) == values:
 		return
-	if (_data[o + 19] >= 2.0) != (values[19] >= 2.0):
+	var was_lit := _data[o + 16] + _data[o + 17] + _data[o + 18] > 0.0
+	if (_data[o + 19] >= 2.0) != (values[19] >= 2.0) or was_lit != (values[16] + values[17] + values[18] > 0.0):
 		_voxels_changed = true
 	for k in FLOATS:
 		_data[o + k] = values[k]
@@ -398,7 +399,7 @@ func _upload_lighting() -> void:
 	for sun in _suns:
 		if sun.is_visible_in_tree():
 			var z := sun.global_transform.basis.z.normalized() # a light shines along -Z
-			dir = Vector4(z.x, z.y, z.z, 0)
+			dir = Vector4(z.x, z.y, z.z, tan(deg_to_rad(sun.light_angular_distance * 0.5)))
 			# Godot scales light energy by PI and its Lambert divides by PI, so radiance = albedo * color * energy * N.L.
 			col = _light_color(sun, 0.0)
 			break
@@ -422,7 +423,7 @@ func _upload_lighting() -> void:
 		var c := _light_color(light, light.get_param(Light3D.PARAM_ATTENUATION))
 		var cone := cos(deg_to_rad(light.get_param(Light3D.PARAM_SPOT_ANGLE))) if spot else -2.0
 		var soft := 1.0 / maxf(light.get_param(Light3D.PARAM_SPOT_ATTENUATION), 0.0001) if spot else 1.0
-		data.append_array(PackedFloat32Array([p.x, p.y, p.z, reach, c.x, c.y, c.z, c.w, z.x, z.y, z.z, cone, soft, 0, 0, 0]))
+		data.append_array(PackedFloat32Array([p.x, p.y, p.z, reach, c.x, c.y, c.z, c.w, z.x, z.y, z.z, cone, soft, light.light_size, 0, 0]))
 
 	var world := get_viewport().world_3d if get_viewport() else null
 	var environment := world.environment if world else null

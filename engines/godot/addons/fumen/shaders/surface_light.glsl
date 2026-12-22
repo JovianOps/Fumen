@@ -44,6 +44,8 @@ vec3 Fumen_LocalLight(int i, vec3 p, out vec3 to_light, out float dist)
     return cd.rgb * a;
 }
 
+float Fumen_LocalLightRadius(int i) { return lights[i * 4 + 3].y; }
+
 #include "core/fumen_surface_light.h"
 
 void main()

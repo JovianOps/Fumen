@@ -10,22 +10,23 @@
 
 // ---- Packing ----
 
-// Octahedral normal in 16 bits, instance + 1 above it. Always > 0, so 0 can mean empty.
-int Fumen_PackFace(int instance, float3 n)
+// Octahedral normal in 15 bits, instance + 1 in the next 15, emissive on top. Always > 0, so 0 can mean empty.
+// When surfaces share a voxel the largest value wins, so a lamp in front of a wall is never lost to the wall.
+int Fumen_PackFace(int instance, bool emissive, float3 n)
 {
     float2 o = float2(n.x, n.y) / (abs(n.x) + abs(n.y) + abs(n.z));
     if (n.z < 0.0)
         o = float2((1.0 - abs(o.y)) * (o.x >= 0.0 ? 1.0 : -1.0), (1.0 - abs(o.x)) * (o.y >= 0.0 ? 1.0 : -1.0));
     int x = int(floor((o.x * 0.5 + 0.5) * 255.0 + 0.5));
-    int y = int(floor((o.y * 0.5 + 0.5) * 255.0 + 0.5));
-    return ((instance + 1) << 16) | (y << 8) | x;
+    int y = int(floor((o.y * 0.5 + 0.5) * 127.0 + 0.5));
+    return (emissive ? 1 << 30 : 0) | ((instance + 1) << 15) | (y << 8) | x;
 }
 
-int Fumen_FaceInstance(int word) { return (word >> 16) - 1; }
+int Fumen_FaceInstance(int word) { return ((word >> 15) & 32767) - 1; }
 
 float3 Fumen_FaceNormal(int word)
 {
-    float2 o = float2(float(word & 255), float((word >> 8) & 255)) / 255.0 * 2.0 - float2(1.0, 1.0);
+    float2 o = float2(float(word & 255) / 255.0, float((word >> 8) & 127) / 127.0) * 2.0 - float2(1.0, 1.0);
     float3 n = float3(o.x, o.y, 1.0 - abs(o.x) - abs(o.y));
     float k = max(-n.z, 0.0);
     n.x += n.x >= 0.0 ? -k : k;

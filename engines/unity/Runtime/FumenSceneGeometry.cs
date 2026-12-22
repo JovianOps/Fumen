@@ -193,7 +193,7 @@ namespace Fumen
                 if (m.HasTexture(BaseMapId)) albedo *= TextureColor(m.GetTexture(BaseMapId));
                 if (m.IsKeywordEnabled("_EMISSION") && m.HasColor(EmissionColorId))
                 {
-                    emission = m.GetColor(EmissionColorId).linear;
+                    emission = m.GetColor(EmissionColorId); // an HDR property, so already linear
                     if (m.HasTexture(EmissionMapId)) emission *= TextureColor(m.GetTexture(EmissionMapId));
                 }
                 extra = (m.HasFloat(MetallicId) ? Mathf.Clamp01(m.GetFloat(MetallicId)) : 0) + (m.HasFloat(CullId) && m.GetFloat(CullId) == 0 ? 2 : 0);
@@ -205,7 +205,7 @@ namespace Fumen
             Set(o + 2, matrix.GetRow(2), ref changed);
             // Mirroring flips the winding, so the voxelizer swaps two corners back.
             Set(o + 3, new Vector4(albedo.r, albedo.g, albedo.b, matrix.determinant < 0 ? -1 : 1), ref changed);
-            if ((data[o + 4].w >= 2) != (extra >= 2)) voxelsChanged = true;
+            if ((data[o + 4].w >= 2) != (extra >= 2) || ((Vector3)data[o + 4] != Vector3.zero) != (emission.maxColorComponent > 0)) voxelsChanged = true;
             Set(o + 4, new Vector4(emission.r, emission.g, emission.b, extra), ref changed);
             if (changed) MarkDirty(o);
         }
@@ -391,6 +391,8 @@ namespace Fumen
                 }
             }
             SunDirection = sun != null ? -sun.transform.forward : Vector3.up;
+            // Our sun is 0.53 degrees wide.
+            SunDirection += new Vector4(0, 0, 0, Mathf.Tan(0.265f * Mathf.Deg2Rad));
             SunColor = sun != null ? Radiance(sun) : Vector4.zero;
 
             if (near.Count > MaxLights) near.Sort((a, b) => a.distance.CompareTo(b.distance));
