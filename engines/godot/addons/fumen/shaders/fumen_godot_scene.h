@@ -26,3 +26,16 @@ vec3 Fumen_Sky(vec3 d)
     vec3 w = d * d;
     return w.x * frame.sky[d.x > 0.0 ? 0 : 1].rgb + w.y * frame.sky[d.y > 0.0 ? 2 : 3].rgb + w.z * frame.sky[d.z > 0.0 ? 4 : 5].rgb;
 }
+
+#ifdef FUMEN_CONE_BINDING
+layout(set = 1, binding = FUMEN_CONE_BINDING) uniform sampler3D cone0_tex; // atlas written by cone_build.glsl
+layout(set = 1, binding = FUMEN_CONE_BINDING + 1) uniform sampler3D cone1_tex;
+
+vec4 Fumen_LoadCone(int c, int mip, vec3 voxel, int face)
+{
+    float n = frame.scene.x * (mip == 0 ? 1.0 : 0.5);
+    vec3 tile = vec3(float(FUMEN_CASCADES), 1.0, 6.0) * (n + 2.0);
+    vec3 t = (voxel - n * floor(voxel / n) + 1.0 + vec3(c, 0, face) * (n + 2.0)) / tile;
+    return mip == 0 ? textureLod(cone0_tex, t, 0.0) : textureLod(cone1_tex, t, 0.0);
+}
+#endif

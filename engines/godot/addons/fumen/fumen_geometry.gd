@@ -44,6 +44,7 @@ var _entries: Array[Entry] = []
 var _by_node := {} # MeshInstance3D -> Entry
 var _moving := {} # Entry -> frames left to watch closely
 var _meshes := {} # Mesh -> Array of Vector3i(first index, triangles, first vertex) per surface; triangles 0 = skipped
+var _idle_triangles := 0 # triangles in free slots
 var _free := {} # [Mesh, surface] -> slots whose chunks can be reused
 var _verts := PackedVector3Array()
 var _idx := PackedInt32Array()
@@ -86,7 +87,14 @@ func _exit_tree() -> void:
 func refresh() -> void:
 	_clear()
 	_texture_colors.clear()
+	_rebuild()
+
+
+func _rebuild() -> void:
+	_clear()
 	_gather()
+	for e: Entry in _moving.keys():
+		_check(e) # now, so that no frame goes without geometry
 
 
 func _clear() -> void:
@@ -98,6 +106,7 @@ func _clear() -> void:
 	_moving.clear()
 	_meshes.clear()
 	_free.clear()
+	_idle_triangles = 0
 	_suns.clear()
 	_locals.clear()
 	_verts.clear()
@@ -167,6 +176,9 @@ func _process(_delta: float) -> void:
 		elif not _moving.has(e) and _check(e):
 			_moving[e] = 30
 
+	# Removed objects keep their slots for reuse. Start over once they outweigh what is left.
+	if _idle_triangles > 20000 and _idle_triangles * 2 > _triangles:
+		_rebuild()
 	_upload_changes()
 	_upload_lighting()
 
@@ -265,6 +277,7 @@ func _register(e: Entry, mesh: Mesh) -> void:
 		var pool: Array = _free.get([mesh, s], [])
 		if not pool.is_empty():
 			slot = pool.pop_back() # same mesh and surface, so its chunks are already in place
+			_idle_triangles -= r.y
 		else:
 			if _triangles + r.y > max_triangles or _data.size() / FLOATS >= MAX_INSTANCES:
 				if not _warned:
@@ -292,6 +305,7 @@ func _release(e: Entry) -> void:
 		if not _free.has(key):
 			_free[key] = []
 		_free[key].append(e.slots[i])
+		_idle_triangles += (_meshes[e.mesh][e.surfaces[i]] as Vector3i).y
 		_voxels_changed = true
 	e.slots.clear()
 	e.surfaces.clear()

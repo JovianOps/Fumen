@@ -6,7 +6,7 @@ extends CompositorEffect
 ## Add a FumenGeometry node to the scene to feed the surface cache; without it only on-screen light bounces.
 
 const SHADER_DIR := "res://addons/fumen/shaders/"
-const KERNELS := ["surface_clear", "voxelize", "distance", "surface_list", "surface_light", "prepare", "trace", "temporal", "denoise", "composite"]
+const KERNELS := ["surface_clear", "voxelize", "distance", "surface_list", "surface_light", "cone_build", "prepare", "trace", "reflect", "temporal", "denoise", "composite"]
 const CTX := &"fumen"
 const CASCADES := 3 # must match FUMEN_CASCADES in fumen_godot.h
 const CASCADE_SCALE := 4.0
@@ -42,6 +42,12 @@ const ORIGIN_SNAP := 4
 ## Bounce rays per relit face.
 @export_range(1, 4) var bounce_rays := 1
 
+@export_group("Reflections")
+## Off saves about a quarter of the cost. Turn off the environment's reflected light too, or the sky reflects twice.
+@export var reflections := true
+## Rougher surfaces reuse the bounce light, which costs nothing extra.
+@export_range(0.1, 1.0) var reflection_max_roughness := 0.5
+
 var _rd: RenderingDevice
 var _shaders := {}
 var _pipelines := {}
@@ -55,6 +61,7 @@ var _indirect: RID
 var _distance: RID
 var _scratch: Array[RID] = [RID(), RID()]
 var _face_list: RID
+var _cone: Array[RID] = [RID(), RID()]
 var _voxel_res := 0
 var _cascade_size: Array[float] = [0.0, 0.0, 0.0]
 var _cascade_origin: Array[Vector3i] = [Vector3i.ZERO, Vector3i.ZERO, Vector3i.ZERO]
@@ -76,13 +83,13 @@ func _notification(what: int) -> void:
 	if what != NOTIFICATION_PREDELETE or _rd == null:
 		return
 	# Script methods cannot be called here anymore. Freeing a shader also frees its pipeline.
-	for rid: RID in [_faces, _radiance, _indirect, _distance, _scratch[0], _scratch[1], _face_list, _ubo, _point, _linear] + _shaders.values():
+	for rid: RID in [_faces, _radiance, _indirect, _distance, _scratch[0], _scratch[1], _cone[0], _cone[1], _face_list, _ubo, _point, _linear] + _shaders.values():
 		if rid.is_valid():
 			_rd.free_rid(rid)
 
 
 func _free_scene() -> void:
-	for rid: RID in [_faces, _radiance, _indirect, _distance, _scratch[0], _scratch[1], _face_list]:
+	for rid: RID in [_faces, _radiance, _indirect, _distance, _scratch[0], _scratch[1], _cone[0], _cone[1], _face_list]:
 		if rid.is_valid():
 			_rd.free_rid(rid)
 	_faces = RID()
@@ -186,7 +193,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 			f.append_array(PackedFloat32Array([c.x, c.y, c.z, c.w]))
 	var vectors: Array[Vector4] = [
 		Vector4(intensity, ao_strength, max_distance, thickness),
-		Vector4(rays_per_pixel, steps, temporal_blend, 0.0),
+		Vector4(rays_per_pixel, steps, temporal_blend, reflection_max_roughness if reflections else 0.0),
 		Vector4(1.0 / tsize.x, 1.0 / tsize.y, tsize.x, tsize.y),
 		Vector4(1.0 / size.x, 1.0 / size.y, size.x, size.y),
 		Vector4(frame, 1.0 if history_valid else 0.0, 1.0 if world else 0.0, 0.0),
@@ -224,17 +231,34 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 			_dispatch("surface_light", [_img(0, _indirect), _buf(1, _face_list), _buf(2, FumenGeometry.lights)],
 					Vector3i((surface_updates + 63) / 64, 1, 1), scene_set, _push(_cascade_origin[c], c, Vector3i.ZERO, 0))
 
+	if world:
+		var c := frame % CASCADES
+		for mip in 2:
+			_dispatch("cone_build", [_tex(0, _point, _cone[1 - mip]), _img(1, _cone[mip])], Vector3i.ONE * (((n >> mip) + 5) / 4), scene_set,
+					_push(_cascade_origin[c], c, Vector3i.ZERO, mip))
 	_dispatch("prepare", gbuffer + [_img(2, geometry)], groups)
-	_dispatch("trace", gbuffer + [_tex(2, _linear, lit if history_valid else color), _tex(3, _point, velocity), _img(4, trace), _tex(5, _point, geometry)], groups, scene_set)
+	_dispatch("trace", gbuffer + [_tex(2, _linear, lit if history_valid else color), _tex(3, _point, velocity), _img(4, trace), _tex(5, _point, geometry), _tex(6, _linear, _cone[0]), _tex(7, _linear, _cone[1])], groups, scene_set)
 	_dispatch("temporal", gbuffer + [_tex(2, _point, velocity), _tex(3, _point, trace), _tex(4, _linear, hist_read), _img(5, hist_write)], groups)
 	var gi := hist_write
+	var reflection := trace # bound but not read when reflections are off
 	if denoise_radius > 0.0:
 		for i in denoise_passes:
 			var target := filter_a if i % 2 == 0 else filter_b
 			var radius := PackedFloat32Array([denoise_radius * (1 << i), 0, 0, 0, 0, 0, 0, 0])
 			_dispatch("denoise", gbuffer + [_tex(2, _point, gi), _img(3, target), _tex(4, _point, geometry)], groups, [], radius.to_byte_array())
 			gi = target
-	_dispatch("composite", gbuffer + [_tex(2, _point, gi), _img(3, color), _img(4, lit), _tex(5, _point, geometry)],
+	if reflections:
+		var raw := _texture(buffers, &"reflect", tsize)
+		var ra := _texture(buffers, &"reflect_history_a", tsize)
+		var rb := _texture(buffers, &"reflect_history_b", tsize)
+		var smooth := _texture(buffers, &"reflect_filtered", tsize)
+		reflection = _texture(buffers, &"reflect_out", tsize)
+		_dispatch("reflect", gbuffer + [_tex(2, _linear, lit if history_valid else color), _tex(3, _point, velocity), _img(4, raw), _tex(5, _point, geometry), _tex(6, _linear, _cone[0]), _tex(7, _linear, _cone[1])], groups, scene_set)
+		_dispatch("temporal", gbuffer + [_tex(2, _point, velocity), _tex(3, _point, raw), _tex(4, _linear, ra if _ping else rb), _img(5, rb if _ping else ra)], groups)
+		for i in 2:
+			var push := PackedFloat32Array([1.5 * (1 << i), 1, 0, 0, 0, 0, 0, 0])
+			_dispatch("denoise", gbuffer + [_tex(2, _point, (rb if _ping else ra) if i == 0 else smooth), _img(3, smooth if i == 0 else reflection), _tex(4, _point, geometry)], groups, [], push.to_byte_array())
+	_dispatch("composite", gbuffer + [_tex(2, _point, gi), _img(3, color), _img(4, lit), _tex(5, _point, geometry), _tex(6, _point, reflection)],
 			Vector3i((size.x + 7) / 8, (size.y + 7) / 8, 1), scene_set)
 
 
@@ -274,6 +298,13 @@ func _create_scene(n: int) -> void:
 	fmt.width = n
 	for i in 2:
 		_scratch[i] = _rd.texture_create(fmt, RDTextureView.new())
+	fmt.format = RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
+	for mip in 2:
+		var m := (n >> mip) + 2
+		fmt.width = m * CASCADES
+		fmt.height = m
+		fmt.depth = m * FACES
+		_cone[mip] = _rd.texture_create(fmt, RDTextureView.new())
 	_face_list = _rd.storage_buffer_create(16 + CASCADES * n * n * n * 4)
 	_voxel_res = n
 	_cascade_version = [-1, -1, -1]

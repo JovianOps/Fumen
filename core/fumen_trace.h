@@ -75,6 +75,46 @@ float3 Fumen_VoxelTrace(float3 origin, float3 dir, FumenTraceParams p)
 #define FUMEN_WORLD_TRACE(pos, n, dir, jitter) Fumen_VoxelTrace(pos + n * p.voxelSize, dir, p)
 #endif
 
+// Marches the depth buffer. True when the ray passes behind a surface by less than its thickness; suv = where.
+// refine > 0 bisects the hit that many times and widens the thickness to the step length, for sharp reflections.
+bool Fumen_ScreenHit(float3 origin, float3 dir, float maxDistance, float thickness, int steps, int refine, float jitter, out float2 suv)
+{
+    float originDepth = Fumen_ViewDepth(origin);
+    float depthSlope = Fumen_ViewDepth(origin + dir) - originDepth; // view depth is linear along the ray
+    float last = 0.0;
+    suv = float2(0.0, 0.0);
+    FUMEN_LOOP for (int s = 0; s < steps; s++)
+    {
+        float t = (float(s) + jitter) / float(steps);
+        float dist = t * t * maxDistance; // denser steps near the origin
+        bool ok;
+        suv = Fumen_Project(origin + dir * dist, ok);
+        if (!ok || Fumen_Outside01(suv)) return false;
+
+        float d = originDepth + depthSlope * dist - FUMEN_SCENE_DEPTH(suv);
+        if (d > 0.0 && d < (refine > 0 ? max(thickness, abs(depthSlope) * (dist - last) * 1.5) : thickness))
+        {
+            FUMEN_LOOP for (int k = 0; k < refine; k++)
+            {
+                float middle = (last + dist) * 0.5;
+                float2 muv = Fumen_Project(origin + dir * middle, ok);
+                if (originDepth + depthSlope * middle - FUMEN_SCENE_DEPTH(muv) > 0.0)
+                {
+                    dist = middle;
+                    suv = muv;
+                }
+                else
+                {
+                    last = middle;
+                }
+            }
+            return true;
+        }
+        last = dist;
+    }
+    return false;
+}
+
 // Returns rgb = average bounce radiance, a = fraction of rays that hit on screen (drives AO).
 float4 Fumen_Trace(float2 uv, FumenTraceParams p)
 {
@@ -84,7 +124,6 @@ float4 Fumen_Trace(float2 uv, FumenTraceParams p)
     float3 n = Fumen_Normal(uv);
     float3 origin = posWS + n * (0.003 * p.maxDistance + 0.002 * Fumen_ViewDepth(posWS));
 
-    float originDepth = Fumen_ViewDepth(origin);
     float3 gi = float3(0.0, 0.0, 0.0);
     float hits = 0.0;
     FUMEN_LOOP for (int r = 0; r < p.rays; r++)
@@ -93,27 +132,14 @@ float4 Fumen_Trace(float2 uv, FumenTraceParams p)
         float2 u = Fumen_Noise2(p.pixel, f);
         float3 dir = Fumen_CosineDir(u, n);
         float jitter = Fumen_Noise(p.pixel + float2(71.0, 71.0), f + 5.0);
-        float depthSlope = Fumen_ViewDepth(origin + dir) - originDepth; // view depth is linear along the ray
-        bool hit = false;
-
-        FUMEN_LOOP for (int s = 0; s < p.steps; s++)
+        float2 suv;
+        bool hit = Fumen_ScreenHit(origin, dir, p.maxDistance, p.thickness, p.steps, 0, jitter, suv);
+        if (hit)
         {
-            float t = (float(s) + jitter) / float(p.steps);
-            float dist = t * t * p.maxDistance; // denser steps near the origin
-            bool ok;
-            float2 suv = Fumen_Project(origin + dir * dist, ok);
-            if (!ok || Fumen_Outside01(suv)) break;
-
-            float d = originDepth + depthSlope * dist - FUMEN_SCENE_DEPTH(suv);
-            if (d > 0.0 && d < p.thickness)
-            {
-                // Back-facing hits add no light but still occlude.
-                float facing = saturate(dot(Fumen_Normal(suv), -dir) * 4.0);
-                gi += min(Fumen_Color(suv), float3(16.0, 16.0, 16.0)) * facing;
-                hits += 1.0;
-                hit = true;
-                break;
-            }
+            // Back-facing hits add no light but still occlude.
+            float facing = saturate(dot(Fumen_Normal(suv), -dir) * 4.0);
+            gi += min(Fumen_Color(suv), float3(16.0, 16.0, 16.0)) * facing;
+            hits += 1.0;
         }
 
         // Missed or left the screen: continue in world space. Adds light only, no AO,

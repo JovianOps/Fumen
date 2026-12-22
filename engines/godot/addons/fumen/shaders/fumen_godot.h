@@ -10,10 +10,10 @@ layout(set = 0, binding = 0, std140) uniform FumenFrame
     mat4 inv_view;
     mat4 prev_vp;           // vp of the previous frame
     vec4 params;            // x intensity, y aoStrength, z maxDistance, w thickness
-    vec4 params2;           // x rays, y steps, z temporalBlend, w reflection strength
+    vec4 params2;           // x rays, y steps, z temporalBlend, w roughest traced reflection, 0 = off
     vec4 texel;             // xy 1/traceSize, zw traceSize
     vec4 screen;            // xy 1/screenSize, zw screenSize
-    vec4 misc;              // x frame, y historyValid, z surface cache on, w exact albedo on
+    vec4 misc;              // x frame, y historyValid, z surface cache on, w unused
     vec4 scene;             // x voxels per axis, y faces relit per cascade per frame, z bounce rays, w local lights
     vec4 sun_dir;           // xyz toward the light
     vec4 sun_color;         // rgb: diffuse radiance = albedo * sun_color * N.L
@@ -28,6 +28,13 @@ layout(set = 1, binding = 0) uniform sampler2D depth_tex;
 layout(set = 1, binding = 1) uniform sampler2D normal_tex; // Forward+ normal_roughness, view-space normal * 0.5 + 0.5
 
 float Fumen_RawDepth(vec2 uv) { return textureLod(depth_tex, uv, 0.0).r; }
+
+// Godot packs 0..1 into the lower half and mirrors it for moving objects.
+float Fumen_Roughness(vec2 uv)
+{
+    float r = textureLod(normal_tex, uv, 0.0).w;
+    return min((r > 0.5 ? 1.0 - r : r) * 255.0 / 127.0, 1.0);
+}
 
 bool Fumen_IsSky(vec2 uv) { return Fumen_RawDepth(uv) <= 0.0; }
 

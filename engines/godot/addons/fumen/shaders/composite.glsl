@@ -18,7 +18,17 @@ layout(set = 1, binding = 5) uniform sampler2D geometry_tex;     // written by p
 #define FUMEN_GI_DEPTH(uv) textureLod(geometry_tex, uv, 0.0).w
 #define FUMEN_GI_NORMAL(uv) textureLod(geometry_tex, uv, 0.0).xyz
 
-vec4 Fumen_GIAt(vec2 uv) { return textureLod(gi_tex, uv, 0.0); }
+layout(set = 1, binding = 6) uniform sampler2D reflection_tex;   // nearest, trace resolution
+
+bool reading_reflection = false;
+vec4 Fumen_GIAt(vec2 uv) { return reading_reflection ? textureLod(reflection_tex, uv, 0.0) : textureLod(gi_tex, uv, 0.0); }
+
+// Only the specular helpers are used here, so the tracing hooks stay empty.
+#define FUMEN_WORLD_TRACE(pos, n, dir, jitter) vec3(0.0)
+#define FUMEN_WORLD_REFLECT(pos, n, dir, aperture, jitter) vec3(0.0)
+vec3 Fumen_Color(vec2 uv) { return vec3(0.0); }
+#include "core/fumen_trace.h"
+#include "core/fumen_reflect.h"
 
 #include "core/fumen_composite.h"
 #include "core/fumen_upsample.h"
@@ -31,13 +41,34 @@ void main()
     vec4 c = imageLoad(color_img, id);
     if (!Fumen_IsSky(uv))
     {
+        float metallic = 0.0;
         vec3 albedo = Fumen_GuessAlbedo(c.rgb);
         if (frame.misc.z > 0.5)
         {
-            int instance = Fumen_SurfaceInstance(Fumen_Position(uv), Fumen_Normal(uv));
-            if (instance >= 0) albedo = instances[instance * 5 + 3].rgb;
+            vec3 pos = Fumen_Position(uv);
+            int instance = Fumen_SurfaceInstance(pos, Fumen_Normal(uv));
+            if (instance >= 0)
+            {
+                albedo = instances[instance * 5 + 3].rgb;
+                // Coarse voxels mix neighboring objects, and a wall mistaken for metal turns black.
+                if (Fumen_CascadeAt(pos, 1.0) == 0) metallic = mod(instances[instance * 5 + 4].w, 2.0);
+            }
         }
-        c.rgb = Fumen_CompositeWithAlbedo(c.rgb, albedo, Fumen_Upsample(uv, frame.texel.zw, frame.texel.xy), frame.params.x, frame.params.y);
+        vec4 gi = Fumen_Upsample(uv, frame.texel.zw, frame.texel.xy);
+        c.rgb = Fumen_CompositeWithAlbedo(c.rgb, albedo * (1.0 - metallic), gi, frame.params.x, frame.params.y);
+        if (frame.params2.w > 0.0)
+        {
+            float roughness = Fumen_Roughness(uv);
+            float share = Fumen_ReflectionShare(roughness, frame.params2.w);
+            vec3 reflection = gi.rgb;
+            if (share > 0.0)
+            {
+                reading_reflection = true;
+                reflection = mix(reflection, Fumen_Upsample(uv, frame.texel.zw, frame.texel.xy).rgb, share);
+            }
+            float nov = clamp(dot(Fumen_Normal(uv), normalize(frame.inv_view[3].xyz - Fumen_Position(uv))), 0.0, 1.0);
+            c.rgb += reflection * Fumen_SpecularWeight(mix(vec3(0.04), albedo, metallic), roughness, nov) * frame.params.x;
+        }
         imageStore(color_img, id, c);
     }
     ivec2 div = ivec2(round(frame.screen.zw * frame.texel.xy));
