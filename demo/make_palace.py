@@ -193,8 +193,7 @@ def wall(w=4.0, h=6.2):
 
 
 def save(folder, name, mesh):
-    p, f, t = mesh
-    n = np.zeros_like(p)
+    p, f, _ = mesh
     face = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
     keep = np.linalg.norm(face, axis=1) > 1e-12
     f, face = f[keep], face[keep]
@@ -212,13 +211,19 @@ def save(folder, name, mesh):
     normals = np.where(sharp[..., None], unit[:, None, :], normals)
     table, index = np.unique(np.round(normals.reshape(-1, 3), 3), axis=0, return_inverse=True)
     index = index.reshape(-1, 3)
+    # Texture coordinates in meters, projected along each face's main axis.
+    axis = np.abs(unit).argmax(1)
+    flat = np.array([[2, 1], [0, 2], [0, 1]])[axis]
+    coords = np.take_along_axis(p[f], np.repeat(flat[:, None, :], 3, 1), 2)
+    t, tex = np.unique(np.round(coords.reshape(-1, 2), 4), axis=0, return_inverse=True)
+    tex = tex.reshape(-1, 3)
     with open(folder / f"{name}.obj", "w", newline="\n") as o:
         o.write(f"o {name}\n")
         o.writelines("v %.4f %.4f %.4f\n" % tuple(q) for q in p)
         o.writelines("vt %.4f %.4f\n" % tuple(q) for q in t)
         o.writelines("vn %.3f %.3f %.3f\n" % tuple(q) for q in table)
         o.write("s 1\n")
-        o.writelines("f %d/%d/%d %d/%d/%d %d/%d/%d\n" % (a[0], a[0], b[0], a[1], a[1], b[1], a[2], a[2], b[2]) for a, b in zip(f + 1, index + 1))
+        o.writelines("f %d/%d/%d %d/%d/%d %d/%d/%d\n" % (a[0], c[0], b[0], a[1], c[1], b[1], a[2], c[2], b[2]) for a, b, c in zip(f + 1, index + 1, tex + 1))
     return len(f)
 
 

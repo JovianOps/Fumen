@@ -1,23 +1,26 @@
 extends "res://stage.gd"
-## Palace shooter: the statues are alive. Break all eight before they get you three times. Lamps, vases and debris
-## can be shot too. Gun, bullets, casings and debris are real objects with shadows. The lamps have no light source
-## inside, so everything they light up is Fumen's work, and it goes dark when you shoot them.
-## WASD walk, Shift run, Space jump, left mouse fire, R reload, 1 to 4 lighting, Enter start, Esc back.
+## Palace shooter: the statues are alive, but only move while you are not looking. Break all eight before they
+## strike you three times. Lamps, vases and debris can be shot too. Gun, bullets, casings and debris are real objects
+## with shadows. The lamps have no light source inside, so what they light up is Fumen's work, and it goes dark when
+## they break. Models, textures and sounds come from demo/make_game_assets.py.
+## WASD walk, Shift run, Space jump, left mouse fire, right mouse aim, R reload, 1 to 4 lighting, F full resolution, Enter start, Esc back.
 
 const LAMPS := 10
 const MAGAZINE := 12
-const HEARTS := 3
+const LIVES := 3
 const STATUE_HITS := 5
-const BULLET_SPEED := 45.0
-const GRAVITY := 18.0
-const EYE := 1.6
-const START := Vector3(0, 0.1, 12)
-const PLACES := [ # ten lamps each round
-	Vector3(-12, 1, -16), Vector3(12, 1, -16), Vector3(-12, 1, 0), Vector3(12, 1, 4), Vector3(-12, 1, 12), Vector3(12, 1, 16),
-	Vector3(0, 1, -16), Vector3(0, 2.9, 17.2), Vector3(0, 1, -5), Vector3(-8, 1, 6), Vector3(8, 1, -6),
-	Vector3(-12, 7.2, -14), Vector3(12, 7.2, -10), Vector3(-12, 7.2, 10), Vector3(12, 7.2, 14), Vector3(0, 7.2, -16), Vector3(0, 7.2, 16),
+const BULLET_SPEED := 60.0
+const GRAVITY := 12.0
+const EYE := 1.65
+const START := Vector3(0, 0.05, 12)
+const LAMP_PLACES := [ # ten each round, on both floors
+	Vector3(-12, 0, -16), Vector3(12, 0, -16), Vector3(-12, 0, 0), Vector3(12, 0, 4), Vector3(-12, 0, 12), Vector3(12, 0, 16),
+	Vector3(0, 0, -16), Vector3(0, 1.92, 17.2), Vector3(-3.4, 0, -5), Vector3(-8, 0, 6), Vector3(8, 0, -6),
+	Vector3(-11, 6.2, -14), Vector3(11, 6.2, -10), Vector3(-11, 6.2, 10), Vector3(11, 6.2, 6), Vector3(0, 6.2, -15),
 ]
-const PADS := { Vector3(-6, 0, 0): Vector3(-12, 6.2, 0), Vector3(6, 0, 0): Vector3(12, 6.2, 0) } # pad -> landing spot
+const HIP := Vector3(0.095, -0.115, -0.33)
+const AIM := Vector3(0, -0.0502, -0.27)
+const RELOAD_TIME := 1.7
 
 # Physics layers.
 const PALACE := 1
@@ -33,8 +36,12 @@ enum { TITLE, PLAY, OVER }
 
 class Statue:
 	var body: CharacterBody3D
-	var mesh: MeshInstance3D
-	var home: Vector3
+	var whole: MeshInstance3D
+	var pieces: Array[MeshInstance3D] = [] # replaces the whole mesh from the first hit on
+	var home: Transform3D
+	var sound: AudioStreamPlayer3D
+	var skin: StandardMaterial3D
+	var inner: StandardMaterial3D
 	var hits := 0
 	var awake := false
 	var rest := 0.0 # seconds it still waits
@@ -43,13 +50,17 @@ class Statue:
 class Bullet:
 	var node: MeshInstance3D
 	var velocity: Vector3
-	var life := 3.0
+	var life := 2.0
 
 
 var player := CharacterBody3D.new()
-var gun := Node3D.new()
-var slide := Node3D.new()
-var shadow: MeshInstance3D # the player, visible only as a shadow
+var figure := Node3D.new() # the player's body, visible only as a shadow
+var gun: Node3D
+var slide: Node3D
+var trigger: Node3D
+var magazine: Node3D
+var left_hand: Node3D
+var left_home: Vector3
 var flash := OmniLight3D.new()
 var spark: MeshInstance3D
 var statues: Array[Statue] = []
@@ -57,127 +68,164 @@ var props: Array[Node3D] = []
 var bullets: Array[Bullet] = []
 var debris: Array[Node3D] = []
 var small_bits: Array[Node3D] = []
-var meshes := {}
+var holes: Array[Node3D] = []
+var parts := {} # mesh and collision shape by name
 var sounds := {}
-var speaker := AudioStreamPlayer.new()
+var skins := {}
 var state := TITLE
-var hearts := HEARTS
+var lives := LIVES
 var ammo := MAGAZINE
 var reload := 0.0
 var cooldown := 0.0
-var kick := 0.0
 var hurt := 0.0
 var shots := 0
 var struck := 0
 var broken := 0
-var flying := false
-var big := Label.new()
-var hud := Label.new()
+# Gun and head motion.
+var aiming := false
+var aim := 0.0
+var look := Vector2.ZERO # yaw, pitch
+var turn := Vector2.ZERO # recent mouse movement
+var kick := 0.0
+var kick_speed := 0.0
+var slide_back := 0.0
+var stride := 0.0
+var walk := 0.0
+var landing := 0.0
+var fall := 0.0
+var clock := 0.0
+var smooth_ms := 0.0
+var title := Label.new()
+var note := Label.new()
+var count := Label.new()
+var info := Label.new()
 var cross := ColorRect.new()
-var red := ColorRect.new()
+var red := TextureRect.new()
 
 
 func _ready() -> void:
 	_setup()
-	sun.rotation_degrees = Vector3(-38, 28, 0)
-	sun.light_color = Color(1.0, 0.86, 0.68)
-	sun.light_energy = 3.0
+	sun.rotation_degrees = Vector3(-33, 28, 0)
+	sun.light_color = Color(1.0, 0.9, 0.77)
+	sun.light_energy = 2.8
+	env.tonemap_exposure = 1.1
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_bloom = 0.02
 	cam.near = 0.03
+	cam.fov = 70
 	geometry.layers = 1
-	geometry.albedo_scale = 1.0 # sharper tile edges for about 1.3 ms
+	geometry.albedo_scale = 0.75 # sharper patterns in the shade for about 1 ms
+	_set_full(false)
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+	get_viewport().mesh_lod_threshold = 2.0
 	_set_mode(1)
+	_dress_palace()
 	_solids()
-	_make_parts()
-	for at: Vector3 in PADS:
-		_mesh(self, meshes.pad, _glow(Color(0.2, 0.9, 1.0), 3.0), at + Vector3(0, 0.08, 0))
-	_capsule(player, 0.35, 1.7)
+	_load_parts()
+	_capsule(player, 0.32, 1.75)
 	player.collision_layer = 0
 	player.collision_mask = PALACE | STATUES | PROPS
 	player.floor_snap_length = 0.3
 	add_child(player)
-	shadow = _mesh(player, meshes.person, _matte(Color.BLACK), Vector3(0, 0.85, 0), SMALL)
-	shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
-	for node in get_children():
-		if node is MeshInstance3D and node.mesh.resource_path.ends_with("statue.obj"):
-			var s := Statue.new()
-			s.mesh = node
-			s.home = node.position
-			s.body = CharacterBody3D.new()
-			_capsule(s.body, 0.6, 3.6)
-			s.body.collision_layer = STATUES
-			s.body.collision_mask = PALACE
-			s.body.set_meta("statue", s)
-			s.body.position = s.home
-			add_child(s.body)
-			statues.append(s)
+	_build_figure()
+	_build_statues()
 	_build_gun()
 	_build_hud()
-	sounds.shot = _wave(90.0, 0.22, 1.0)
-	sounds.crack = _wave(60.0, 0.35, 0.8)
-	sounds.click = _wave(900.0, 0.05, 0.3)
-	sounds.pad = _wave(300.0, 0.3, 0.0)
-	sounds.hurt = _wave(110.0, 0.5, 0.2)
-	sounds.win = _wave(660.0, 0.8, 0.0)
-	speaker.max_polyphony = 6
-	add_child(speaker)
 	_place_player()
-	big.text = "THE STATUES ARE ALIVE\n\nBreak all eight before they reach you three times.\nThey rush you when you look away.\nEverything else breaks too.\n\nWASD walk   Shift run   Space jump   Left mouse fire   R reload\nBlue pads throw you to the upper floor\n\nPress Enter to start"
+	_warm_up()
+	title.text = "THE STATUES ARE ALIVE"
+	note.text = "They only move while you are not looking.\nBreak all eight before they strike you three times.\n\nWASD walk    Shift run    Space jump    R reload\nLeft mouse fire    Right mouse aim\n\nPress Enter"
+
+
+# Shows every breakable piece once, out of sight, so the first hit does not wait for loading.
+func _warm_up() -> void:
+	var shelf := Node3D.new()
+	shelf.position = Vector3(0, -30, 0)
+	add_child(shelf)
+	for key: String in parts:
+		_mesh(shelf, parts[key].mesh, null, Vector3.ZERO, 1 if key.begins_with("piece") or key == "Stand" else SMALL)
+	for kind: String in ["shot", "hit", "clay", "crumble", "glass", "casing", "step", "hurt", "end", "empty", "mag_out", "mag_in", "slide"]:
+		_load_sound(kind)
+	await get_tree().create_timer(0.3).timeout
+	shelf.queue_free()
+
+
+func _exit_tree() -> void:
+	_set_full(true)
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	get_viewport().mesh_lod_threshold = 1.0
+
+
+# Draws at 77% of the screen's resolution and sharpens it up, which saves about 4 ms on a GTX 1650.
+func _set_full(on: bool) -> void:
+	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if on else Viewport.SCALING_3D_MODE_FSR
+	get_viewport().scaling_3d_scale = 1.0 if on else 0.77
 
 
 func _place_player() -> void:
 	player.position = START
 	player.velocity = Vector3.ZERO
+	look = Vector2.ZERO
 	cam.position = START + Vector3(0, EYE, 0)
 	cam.rotation = Vector3.ZERO
 
 
 func _start() -> void:
-	for list: Array in [props, debris, small_bits]:
+	for list: Array in [props, debris, small_bits, holes]:
 		for node: Node3D in list:
-			node.queue_free()
+			if is_instance_valid(node):
+				node.queue_free()
 		list.clear()
 	for b in bullets:
 		b.node.queue_free()
 	bullets.clear()
-	var places := PLACES.duplicate()
+	var places := LAMP_PLACES.duplicate()
 	places.shuffle()
 	for i in LAMPS:
-		_prop(meshes.lamp, _glow(Color.from_hsv(float(i) / LAMPS, 0.65, 1.0), 6.0), places[i], 0.3, 0.0)
-	var i := 0
-	for y: float in [0.0, 6.2]:
-		for z: float in [-10.0, -2.0, 6.0, 14.0]:
-			for x: float in [-13.1, 13.1]:
-				_prop(meshes.vase, meshes.glazes[i % 3], Vector3(x, y, z), 0.3, 0.5)
-				i += 1
+		_lamp(places[i])
+	for k in 8:
+		_vase(Vector3(-13.1 if k % 2 else 13.1, 0, [-10.0, -2.0, 6.0, 14.0][k / 2]), k)
+		_vase(Vector3([-8.0, -4.0, 4.0, 8.0][k % 4], 0, -17.0 if k < 4 else 17.0), k + 1)
 	for s in statues:
+		for piece in s.pieces:
+			piece.queue_free()
+		s.pieces.clear()
 		s.hits = 0
 		s.awake = false
-		s.mesh.visible = true
+		s.rest = 0.0
+		s.whole.visible = true
 		s.body.collision_layer = STATUES
-		_send_home(s)
+		s.body.transform = s.home
 	_place_player()
-	flying = false
-	hearts = HEARTS
+	lives = LIVES
 	ammo = MAGAZINE
 	reload = 0.0
+	hurt = 0.0
 	shots = 0
 	struck = 0
 	broken = 0
 	state = PLAY
-	big.text = ""
+	title.text = ""
+	note.text = ""
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 
 func _finish(won: bool) -> void:
 	state = OVER
-	big.text = ("THE PALACE IS QUIET" if won else "THEY GOT YOU") + "\n\n%d of %d statues   %d things broken   %d%% of shots hit\n\nPress Enter to play again" % [
+	for s in statues:
+		s.sound.stop()
+	title.text = "THE PALACE IS QUIET" if won else "THEY GOT YOU"
+	note.text = "%d of %d statues    %d things broken    %d%% of shots hit\n\nPress Enter to play again" % [
 			statues.size() - _left(), statues.size(), broken, roundi(100.0 * struck / maxi(shots, 1))]
-	_play("win" if won else "hurt")
+	_sound("end")
 
 
 func _left() -> int:
 	return statues.filter(func(s: Statue) -> bool: return s.hits < STATUE_HITS).size()
 
+
+# ---- Player ----
 
 func _physics_process(delta: float) -> void:
 	if state != PLAY:
@@ -191,169 +239,275 @@ func _physics_process(delta: float) -> void:
 
 func _walk(delta: float) -> void:
 	var grounded := player.is_on_floor()
-	if flying and grounded:
-		flying = false
-	if not flying:
-		var d := Vector3(int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A)), 0,
-				int(Input.is_physical_key_pressed(KEY_S)) - int(Input.is_physical_key_pressed(KEY_W)))
-		d = (Basis(Vector3.UP, cam.rotation.y) * d).normalized() * (8.0 if Input.is_physical_key_pressed(KEY_SHIFT) else 5.0)
-		player.velocity.x = move_toward(player.velocity.x, d.x, 50.0 * delta)
-		player.velocity.z = move_toward(player.velocity.z, d.z, 50.0 * delta)
-		if grounded and Input.is_physical_key_pressed(KEY_SPACE):
-			player.velocity.y = 6.8
-		for at: Vector3 in PADS:
-			if player.position.distance_to(at) < 1.0:
-				_launch(at, PADS[at])
+	var d := Vector3(int(Input.is_physical_key_pressed(KEY_D)) - int(Input.is_physical_key_pressed(KEY_A)), 0,
+			int(Input.is_physical_key_pressed(KEY_S)) - int(Input.is_physical_key_pressed(KEY_W)))
+	var speed := 2.2 if aiming else (6.2 if Input.is_physical_key_pressed(KEY_SHIFT) else 3.8)
+	d = (Basis(Vector3.UP, look.x) * d).normalized() * speed
+	var grip := (28.0 if grounded else 6.0) * delta
+	player.velocity.x = move_toward(player.velocity.x, d.x, grip)
+	player.velocity.z = move_toward(player.velocity.z, d.z, grip)
+	if grounded and Input.is_physical_key_pressed(KEY_SPACE):
+		player.velocity.y = 4.6
 	player.velocity.y -= GRAVITY * delta
+	fall = player.velocity.y
 	player.move_and_slide()
-	cam.position = player.position + Vector3(0, EYE, 0)
+	var flat := Vector2(player.velocity.x, player.velocity.z).length()
+	if player.is_on_floor():
+		if not grounded and fall < -2.0:
+			landing = clampf(-fall * 0.02, 0.0, 0.14)
+			_sound("step", null, 2.0)
+		var before := stride
+		stride += flat * delta / (1.0 + flat * 0.13) # steps get longer with speed
+		if floori(stride) != floori(before) and flat > 0.5:
+			_sound("step", null, -10.0 + flat)
+	walk = move_toward(walk, clampf(flat / 4.0, 0.0, 1.4) if player.is_on_floor() else 0.0, delta * 5.0)
 
 
-# Throws the player in an arc that peaks 2.2 m above the landing spot, high enough to clear the railing.
-func _launch(from: Vector3, to: Vector3) -> void:
-	var peak := to.y + 2.2
-	var up := sqrt(2.0 * GRAVITY * peak)
-	var seconds := up / GRAVITY + sqrt(2.0 * 2.2 / GRAVITY)
-	player.position = from + Vector3(0, 0.2, 0)
-	player.velocity = Vector3((to.x - from.x) / seconds, up, (to.z - from.z) / seconds)
-	flying = true
-	_play("pad")
+# Places the camera and the gun. Runs once per frame, after the player has moved.
+func _move_view(delta: float) -> void:
+	clock += delta
+	aim = move_toward(aim, 1.0 if aiming and reload <= 0.0 else 0.0, delta * 6.0)
+	var a := smoothstep(0.0, 1.0, aim)
+	landing = move_toward(landing, 0.0, delta * 0.5)
+	# The gun turns up with a shot and swings back like a damped spring.
+	var steps := ceili(delta / 0.004)
+	for i in steps:
+		kick_speed += (-260.0 * kick - 24.0 * kick_speed) * delta / steps
+		kick += kick_speed * delta / steps
+	var beat := stride * PI
+	var bob := walk * (1.0 - 0.8 * a)
+	cam.position = player.get_global_transform_interpolated().origin + Vector3(0, EYE - landing - 0.022 * bob * absf(sin(beat)), 0) \
+			+ cam.basis.x * 0.012 * bob * cos(beat)
+	cam.rotation = Vector3(clampf(look.y + kick * 0.16, -1.5, 1.5), look.x, 0.004 * bob * cos(beat) + hurt * 0.05 * sin(clock * 25.0))
+	cam.fov = lerpf(70.0, 52.0, a)
 
+	turn = turn.lerp(Vector2.ZERO, minf(delta * 9.0, 1.0))
+	var loose := 1.0 - 0.85 * a
+	var at := HIP.lerp(AIM, a)
+	at += Vector3(0.006 * cos(beat) * walk - turn.x * 0.00018, -0.007 * absf(sin(beat)) * walk + 0.0016 * sin(clock * 1.7) + turn.y * 0.00015 - landing * 0.25, 0) * loose
+	at += Vector3(0, 0.004 * kick, 0.075 * maxf(kick, 0.0))
+	var tilt := Vector3(kick * 0.35 - turn.y * 0.0006 * loose, 0.035 * loose - turn.x * 0.0008 * loose, (-0.05 - turn.x * 0.0006) * loose)
+	# Reload: the gun turns in, the empty magazine drops, the left hand fetches a full one.
+	var t := 1.0 - reload / RELOAD_TIME if reload > 0.0 else 1.0
+	var turned := smoothstep(0.0, 0.18, t) * (1.0 - smoothstep(0.80, 1.0, t))
+	at += Vector3(-0.02, 0.025, 0.02) * turned
+	tilt += Vector3(0.35, 0.25, -0.45) * turned
+	gun.position = at
+	gun.rotation = tilt
+	var away := smoothstep(0.12, 0.32, t) * (1.0 - smoothstep(0.45, 0.68, t))
+	left_hand.position = left_home + Vector3(-0.06, -0.30, 0.10) * away
+	magazine.visible = t < 0.14 or t > 0.40
+	magazine.position = Vector3(-0.018, -0.082, 0.025) * 3.0 * (1.0 - smoothstep(0.45, 0.68, t)) if t > 0.40 else Vector3.ZERO
+	slide_back = move_toward(slide_back, 1.0 if ammo == 0 and t > 0.9 or reload > 0.0 and _was_empty and t < 0.84 else 0.0, delta * 14.0)
+	slide.position.z = 0.036 * slide_back
+	trigger.rotation.x = 0.25 if cooldown > 0.08 else 0.0
+	flash.visible = cooldown > 0.125
+	spark.visible = flash.visible
+	gun.visible = state == PLAY
+	figure.rotation.y = look.x
+
+
+# ---- Statues ----
 
 # One statue hunts at first, more as others fall. Being shot also wakes one.
 func _wake() -> void:
 	var alive := statues.filter(func(s: Statue) -> bool: return s.hits < STATUE_HITS)
 	var awake := alive.filter(func(s: Statue) -> bool: return s.awake).size()
-	if awake < 1 + (statues.size() - alive.size()) / 2:
-		var asleep := alive.filter(func(s: Statue) -> bool: return not s.awake)
+	if awake < 1 + (statues.size() - alive.size() + 1) / 2:
+		var asleep := alive.filter(func(s: Statue) -> bool: 
+				return not s.awake and not _seen(s) and s.body.position.distance_to(player.position) > 8.0)
 		if not asleep.is_empty():
 			asleep.sort_custom(func(a: Statue, b: Statue) -> bool:
-				return a.home.distance_to(player.position) > b.home.distance_to(player.position))
+				return a.home.origin.distance_to(player.position) > b.home.origin.distance_to(player.position))
 			asleep[0].awake = true
+			asleep[0].rest = 2.0
+			_sound("clay", asleep[0].body.position, -2.0, 0.5) # a warning
 
 
 func _hunt(s: Statue, delta: float) -> void:
 	s.rest -= delta
-	if s.rest > 0.0:
-		return
 	var to := player.position - s.body.position
 	var flat := Vector3(to.x, 0, to.z)
-	if to.y < 3.0 and flat.length() > 0.1: # it cannot climb
-		s.body.velocity = flat.normalized() * (1.2 if _seen(s) else 5.0)
+	var moving := s.rest <= 0.0 and flat.length() > 0.1 and not _seen(s)
+	if moving:
+		s.body.velocity = flat.normalized() * (2.8 + 0.25 * (statues.size() - _left()))
+		var y := s.body.position.y
 		s.body.move_and_slide()
-		s.body.position.y = s.home.y
-		s.mesh.rotation.y = lerp_angle(s.mesh.rotation.y, atan2(flat.x, flat.z), 4.0 * delta)
-		s.mesh.position = s.body.position
-	if to.y < 3.0 and flat.length() < 1.3:
-		hearts -= 1
+		s.body.position.y = y
+		s.body.rotation.y = lerp_angle(s.body.rotation.y, atan2(flat.x, flat.z), minf(5.0 * delta, 1.0))
+	if moving != s.sound.playing:
+		s.sound.playing = moving
+	if s.rest <= 0.0 and to.y < 2.0 and flat.length() < 1.35:
+		lives -= 1
 		hurt = 1.0
-		_send_home(s)
-		_play("hurt")
-		if hearts <= 0:
+		s.rest = 5.0
+		player.velocity += flat.normalized() * 7.0 + Vector3(0, 1.5, 0)
+		_sound("hurt")
+		if lives <= 0:
 			_finish(false)
-
-
-func _send_home(s: Statue) -> void:
-	s.rest = 4.0
-	s.body.position = s.home
-	s.mesh.position = s.home
 
 
 # On screen with nothing solid in between.
 func _seen(s: Statue) -> bool:
-	for height: float in [0.6, 1.8, 3.2]:
-		var point := s.body.position + Vector3(0, height, 0)
-		if cam.is_position_in_frustum(point):
-			var ray := PhysicsRayQueryParameters3D.create(cam.position, point, PALACE)
-			if get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
-				return true
+	for height: float in [0.5, 1.8, 3.1]:
+		for side: float in [-0.45, 0.45]:
+			var point := s.body.position + Vector3(0, height, 0) + cam.basis.x * side
+			if cam.is_position_in_frustum(point):
+				var ray := PhysicsRayQueryParameters3D.create(cam.position, point, PALACE)
+				if get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+					return true
 	return false
 
 
-func _process(delta: float) -> void:
-	cooldown -= delta
-	if reload > 0.0:
-		reload -= delta
-		if reload <= 0.0:
-			ammo = MAGAZINE
-			_play("click")
-	_move_bullets(delta)
-	kick = move_toward(kick, 0.0, delta * 6.0)
-	hurt = move_toward(hurt, 0.0, delta * 1.5)
-	flash.visible = kick > 0.75
-	spark.visible = flash.visible
-	slide.position.z = 0.05 * kick
-	gun.position = Vector3(0.17, -0.17 - 0.25 * sin(PI * clampf(reload / 1.1, 0.0, 1.0)), -0.42 + 0.05 * kick)
-	gun.rotation = Vector3(0.22 * kick - 0.6 * sin(PI * clampf(reload / 1.1, 0.0, 1.0)), 0.02, 0.0)
-	gun.visible = state == PLAY
-	cross.visible = state == PLAY
-	red.color.a = 0.45 * hurt
-	shadow.position = Vector3(0, 0.85, 0) + Basis(Vector3.UP, cam.rotation.y) * Vector3(-0.16, 0, 0.12) # beside the gun
-	hud.text = "Statues left %d     Lives %d     Ammo %s\n%s   GPU %.1f ms   %d fps" % [_left(), hearts, "reloading" if reload > 0.0 else str(ammo),
-			MODES[mode], smooth_gpu(), Engine.get_frames_per_second()]
+# Swaps the smooth statue for the pieces it is made of, still standing.
+func _crack(s: Statue) -> void:
+	s.whole.visible = false
+	for key: String in parts:
+		if key.begins_with("piece"):
+			var piece := _mesh(s.body, parts[key].mesh, null, parts[key].at)
+			piece.set_surface_override_material(0, s.skin)
+			if piece.mesh.get_surface_count() > 1:
+				piece.set_surface_override_material(1, s.inner)
+			piece.set_meta("part", key)
+			s.pieces.append(piece)
 
 
-var _smooth := 0.0
+func _drop(s: Statue, piece: MeshInstance3D, push: Vector3) -> void:
+	s.pieces.erase(piece)
+	var body := _rigid(parts[piece.get_meta("part")].shape, DEBRIS, PALACE | DEBRIS)
+	body.mass = 8.0
+	add_child(body)
+	body.global_transform = piece.global_transform
+	piece.reparent(body)
+	body.linear_velocity = push
+	body.angular_velocity = _scatter(2.5)
+	_keep(debris, body, 130)
 
 
-func smooth_gpu() -> float:
-	_smooth = lerpf(_smooth, _gpu_ms(), 0.05)
-	return _smooth
+func _hit_statue(s: Statue, at: Vector3, normal: Vector3, along: Vector3) -> void:
+	struck += 1
+	s.hits += 1
+	s.awake = true
+	if s.pieces.is_empty():
+		_crack(s)
+	var tint := s.inner.albedo_color
+	if s.hits < STATUE_HITS:
+		var near := s.pieces.duplicate()
+		near.sort_custom(func(a: Node3D, b: Node3D) -> bool:
+			return a.global_position.distance_squared_to(at) < b.global_position.distance_squared_to(at))
+		_drop(s, near[0], normal * 1.8 + along * 0.4 + _scatter(0.4))
+		_chips(at, normal, s.inner, 7)
+		_puff(at + normal * 0.1, normal, tint, 8, 0.3)
+		_sound("hit", at, 4.0)
+		_sound("clay", at, -4.0, 0.7)
+		return
+	s.sound.stop()
+	s.body.collision_layer = 0
+	broken += 1
+	for piece in s.pieces.duplicate():
+		var out: Vector3 = piece.global_position - s.body.position
+		_drop(s, piece, along * (0.6 + 0.5 * out.y) + Vector3(out.x, 0, out.z) * 1.5 + _scatter(0.5))
+	_chips(at, normal, s.inner, 16)
+	for height: float in [0.4, 1.5, 2.6]:
+		_puff(s.body.position + Vector3(0, height, 0), Vector3.UP * 0.2, tint, 9, 0.9)
+	_sound("crumble", at, 8.0)
+	if _left() == 0:
+		_finish(true)
 
 
-func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		cam.rotation.y -= event.relative.x * 0.0025
-		cam.rotation.x = clampf(cam.rotation.x - event.relative.y * 0.0025, -1.5, 1.5)
-	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		_fire()
-	elif event is InputEventKey and event.pressed and not event.echo:
-		match event.keycode:
-			KEY_1, KEY_2, KEY_3, KEY_4: _set_mode(event.keycode - KEY_1)
-			KEY_R: _reload()
-			KEY_ENTER, KEY_KP_ENTER:
-				if state != PLAY:
-					_start()
-			KEY_ESCAPE:
-				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-				get_tree().change_scene_to_file("res://main.tscn")
+func _build_statues() -> void:
+	for node in get_children():
+		if node is MeshInstance3D and node.mesh.resource_path.ends_with("statue.obj"):
+			var s := Statue.new()
+			s.whole = node
+			s.skin = node.get_active_material(0)
+			s.inner = s.skin.duplicate()
+			s.inner.cull_mode = BaseMaterial3D.CULL_DISABLED
+			s.inner.roughness = 0.95 if s.skin.metallic == 0.0 else 0.6
+			s.inner.albedo_color = s.skin.albedo_color.darkened(0.12 if s.skin.metallic == 0.0 else 0.4)
+			s.body = CharacterBody3D.new()
+			_capsule(s.body, 0.6, 3.6)
+			s.body.collision_layer = STATUES
+			s.body.collision_mask = PALACE
+			s.body.set_meta("statue", s)
+			s.body.transform = node.transform
+			s.home = node.transform
+			add_child(s.body)
+			node.reparent(s.body)
+			for i in node.mesh.get_surface_count():
+				node.set_surface_override_material(i, s.skin)
+			s.sound = AudioStreamPlayer3D.new()
+			s.sound.stream = load("res://game/drag.wav").duplicate()
+			s.sound.stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			s.sound.stream.loop_end = int(s.sound.stream.get_length() * s.sound.stream.mix_rate)
+			s.sound.unit_size = 5.0
+			s.sound.volume_db = 2.0
+			s.body.add_child(s.sound)
+			statues.append(s)
 
 
 # ---- Shooting ----
 
+var _was_empty := false
+
+
 func _reload() -> void:
-	if state == PLAY and reload <= 0.0 and ammo < MAGAZINE:
-		reload = 1.1
-		_play("click")
+	if state != PLAY or reload > 0.0 or ammo == MAGAZINE:
+		return
+	reload = RELOAD_TIME
+	_was_empty = ammo == 0
+	_sound("mag_out")
+	await get_tree().create_timer(RELOAD_TIME * 0.14).timeout
+	if state == PLAY:
+		var drop := _bit("Magazine", null, magazine.global_position, player.velocity + Vector3(0, -0.6, 0))
+		drop.global_basis = gun.global_basis.orthonormalized()
+		drop.angular_velocity = _scatter(2.0)
+	await get_tree().create_timer(RELOAD_TIME * 0.50).timeout
+	if state == PLAY:
+		_sound("mag_in")
+	await get_tree().create_timer(RELOAD_TIME * 0.18).timeout
+	if state == PLAY and _was_empty:
+		_sound("slide")
 
 
 func _fire() -> void:
 	if state != PLAY or cooldown > 0.0 or reload > 0.0:
 		return
 	if ammo == 0:
+		_sound("empty")
 		_reload()
 		return
 	ammo -= 1
 	shots += 1
 	cooldown = 0.16
-	kick = 1.0
-	spark.rotation.z = randf() * TAU
-	_play("shot")
 	# The bullet leaves the barrel but flies to what the crosshair points at.
 	var eye := cam.global_position
-	var ahead := -cam.global_basis.z
+	var spread := lerpf(0.010 + 0.012 * walk, 0.001, aim)
+	var ahead := (-cam.global_basis.z + _scatter(spread)).normalized()
 	var hit := _ray(eye, eye + ahead * 80.0)
 	var target: Vector3 = hit.position if hit else eye + ahead * 80.0
-	var muzzle: Vector3 = spark.global_position
-	if eye.distance_to(target) < 1.2: # the barrel may already be inside it
+	var muzzle := spark.global_position
+	if eye.distance_to(target) < 1.0: # the barrel may already be inside it
 		muzzle = eye
 	var b := Bullet.new()
 	b.velocity = (target - muzzle).normalized() * BULLET_SPEED
-	b.node = _mesh(self, meshes.bullet, meshes.tracer, muzzle, SMALL)
+	b.node = _mesh(self, parts.Bullet.mesh, null, muzzle, SMALL)
 	b.node.look_at(muzzle + b.velocity, Vector3.UP if absf(ahead.y) < 0.99 else Vector3.RIGHT)
+	b.node.scale = Vector3.ONE * 2.5 # larger than life, or nobody would see it or its shadow
 	bullets.append(b)
-	_bit(meshes.casing, meshes.brass, gun.to_global(Vector3(0.03, 0.05, 0.0)),
-			cam.global_basis * Vector3(randf_range(1.5, 2.5), randf_range(1.5, 2.5), 0.3), true)
+	var case := _bit("Casing", null, gun.to_global(Vector3(0.018, 0.045, -0.05)),
+			player.velocity + cam.global_basis * Vector3(randf_range(1.3, 2.0), randf_range(1.2, 1.8), randf_range(0.0, 0.5)))
+	case.get_child(1).scale = Vector3.ONE * 1.3
+	case.contact_monitor = true
+	case.max_contacts_reported = 1
+	case.body_entered.connect(func(_body: Node) -> void: _sound("casing", case.global_position, -8.0), CONNECT_ONE_SHOT)
+	_puff(muzzle, -cam.global_basis.z, Color(0.6, 0.58, 0.55), 5, 0.09)
+	spark.rotation.z = randf() * TAU
+	spark.scale = Vector3.ONE * randf_range(0.8, 1.2)
+	slide_back = 1.0
+	kick_speed += lerpf(8.0, 5.5, aim)
+	look += Vector2(randf_range(-0.003, 0.003), 0.006)
+	_sound("shot", null, -2.0, randf_range(0.97, 1.03))
 
 
 func _ray(from: Vector3, to: Vector3) -> Dictionary:
@@ -378,245 +532,390 @@ func _move_bullets(delta: float) -> void:
 
 func _strike(hit: Dictionary, along: Vector3) -> void:
 	var thing: Node3D = hit.collider
+	var at: Vector3 = hit.position
+	var normal: Vector3 = hit.normal
 	if thing.has_meta("statue"):
-		struck += 1
-		var s: Statue = thing.get_meta("statue")
-		s.hits += 1
-		s.awake = true
-		var skin := s.mesh.get_active_material(0)
-		if s.hits < STATUE_HITS:
-			for i in 3:
-				_chunk(skin, hit.position, along * -2.0, 0.6)
-			_play("click")
-			return
-		s.mesh.visible = false
-		s.body.collision_layer = 0
-		broken += 1
-		for i in 22:
-			_chunk(skin, s.body.position + Vector3(randf_range(-0.4, 0.4), 0.2 + 3.2 * i / 22.0, randf_range(-0.4, 0.4)), along * 3.0, 1.3)
-		_play("crack")
-		if _left() == 0:
-			_finish(true)
+		_hit_statue(thing.get_meta("statue"), at, normal, along)
 	elif thing in props:
 		struck += 1
 		broken += 1
 		props.erase(thing)
-		var skin: Material = thing.get_meta("skin")
-		if thing.has_meta("lamp"): # its pieces keep a little glow
-			skin = _glow(skin.albedo_color, 1.2)
-		for i in 8:
-			_chunk(skin, thing.position + Vector3(randf_range(-0.2, 0.2), randf_range(0.0, 0.7), randf_range(-0.2, 0.2)), along * 3.0, 0.7)
+		if thing.has_meta("lamp"):
+			_break_lamp(thing, along)
+		else:
+			_break_vase(thing, along)
 		thing.queue_free()
-		_play("crack")
 	elif thing is RigidBody3D:
-		thing.apply_impulse(along * 3.0 * thing.mass, hit.position - thing.position)
+		thing.apply_impulse(along * 4.0 * minf(thing.mass, 4.0), at - thing.global_position)
+		_chips(at, normal, skins.rubble, 3)
+		_puff(at, normal, Color(0.62, 0.57, 0.5), 5, 0.2)
+		_sound("hit", at)
 	else:
-		var hole := _mesh(self, meshes.hole, meshes.soot, hit.position + hit.normal * 0.004, SMALL)
-		hole.quaternion = Quaternion(Vector3.UP, hit.normal) if hit.normal.y > -0.99 else Quaternion(Vector3.RIGHT, PI)
-		_keep(small_bits, hole, 80)
-		for i in 4:
-			_bit(meshes.chip, meshes.dust, hit.position + hit.normal * 0.05, hit.normal * randf_range(1.0, 3.0) + _scatter(1.2), false)
+		var hole := Decal.new()
+		hole.texture_albedo = load("res://game/hole.png")
+		hole.texture_normal = load("res://game/hole_normal.png")
+		hole.size = Vector3(0.13, 0.12, 0.13) * randf_range(0.85, 1.2)
+		hole.cull_mask = 1
+		add_child(hole)
+		var side := normal.cross(_scatter(1.0)).normalized()
+		hole.global_transform = Transform3D(Basis(side, normal, side.cross(normal)), at)
+		_keep(holes, hole, 80)
+		_chips(at, normal, skins.rubble, 6)
+		_puff(at + normal * 0.05, normal, Color(0.66, 0.6, 0.52), 9, 0.3)
+		_sound("hit", at, 2.0)
+
+
+func _break_lamp(lamp: Node3D, along: Vector3) -> void:
+	for i in 14:
+		_bit("glass%d" % (i % 9), skins.glass, lamp.position + Vector3(0, 1.0, 0) + _scatter(0.12), along * randf_range(0.5, 3.0) + _scatter(1.3))
+	var stand := _rigid(parts.Stand.shape, DEBRIS, PALACE | DEBRIS)
+	stand.mass = 6.0
+	_mesh(stand, parts.Stand.mesh, null, Vector3.ZERO)
+	stand.position = lamp.position + parts.Stand.at
+	stand.linear_velocity = along * 0.8
+	stand.angular_velocity = Vector3.UP.cross(along) * 1.6
+	_keep(debris, stand, 130)
+	_puff(lamp.position + Vector3(0, 1, 0), Vector3.UP, Color(0.35, 0.34, 0.33), 5, 0.2)
+	_sound("glass", lamp.position + Vector3(0, 1, 0), 4.0)
+
+
+func _break_vase(vase: Node3D, along: Vector3) -> void:
+	for key: String in parts:
+		if key.begins_with("shard"):
+			var shard := _rigid(parts[key].shape, 0, PALACE | DEBRIS)
+			var node := _mesh(shard, parts[key].mesh, null, Vector3.ZERO, SMALL)
+			node.set_surface_override_material(0, vase.get_meta("skin"))
+			shard.position = vase.position + parts[key].at
+			shard.linear_velocity = along * randf_range(0.5, 2.0) + Vector3(parts[key].at.x, 0.4, parts[key].at.z) * 3.0 + _scatter(0.5)
+			shard.angular_velocity = _scatter(5.0)
+			_keep(small_bits, shard, 140)
+	_puff(vase.position + Vector3(0, 0.5, 0), Vector3.UP * 0.3, Color(0.55, 0.38, 0.28), 6, 0.3)
+	_sound("clay", vase.position + Vector3(0, 0.5, 0), 4.0)
 
 
 func _scatter(amount: float) -> Vector3:
 	return Vector3(randf_range(-amount, amount), randf_range(-amount, amount), randf_range(-amount, amount))
 
 
-# A piece big enough for Fumen's voxels: it blocks and bounces light where it lands.
-func _chunk(skin: Material, at: Vector3, push: Vector3, size: float) -> void:
-	var kind := randi() % 3
-	var scale: float = size * [1.0, 0.8, 1.2][kind]
-	var body := _rigid(Vector3(0.3, 0.24, 0.2) * scale, DEBRIS, PALACE | DEBRIS)
-	_mesh(body, meshes.chunks[kind], skin, Vector3.ZERO).scale = Vector3.ONE * size
-	body.position = at
-	body.rotation = _scatter(PI)
-	body.linear_velocity = push + _scatter(2.0) + Vector3(0, 1.5, 0)
-	body.angular_velocity = _scatter(8.0)
-	_keep(debris, body, 90)
+# Stone chips flying off a hit.
+func _chips(at: Vector3, normal: Vector3, skin: Material, amount: int) -> void:
+	for i in amount:
+		var chip := _bit("rubble%d" % (i % 4), skin, at + normal * 0.04, normal * randf_range(0.8, 3.2) + _scatter(1.3))
+		chip.get_child(1).scale = Vector3.ONE * randf_range(0.008, 0.04)
 
 
-# A casing or a stone chip: too small for the voxels, but with its own shadow.
-func _bit(mesh: Mesh, skin: Material, at: Vector3, push: Vector3, long: bool) -> void:
-	var body := _rigid(Vector3(0.02, 0.02, 0.05 if long else 0.03), 0, PALACE)
-	_mesh(body, mesh, skin, Vector3.ZERO, SMALL)
+# Something too small for the voxels, but with its own shadow.
+func _bit(part: String, skin: Material, at: Vector3, push: Vector3) -> RigidBody3D:
+	var body := _rigid(skins.pebble if part.begins_with("rubble") else parts[part].shape, 0, PALACE)
+	var node := _mesh(body, parts[part].mesh, skin, Vector3.ZERO, SMALL)
 	body.position = at
 	body.rotation = _scatter(PI)
 	body.linear_velocity = push
-	body.angular_velocity = _scatter(20.0)
-	_keep(small_bits, body, 80)
+	body.angular_velocity = _scatter(15.0)
+	_keep(small_bits, body, 140)
+	return body
 
 
-func _rigid(size: Vector3, layer: int, mask: int) -> RigidBody3D:
+func _rigid(shape: Shape3D, layer: int, mask: int) -> RigidBody3D:
 	var body := RigidBody3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = size
 	var solid := CollisionShape3D.new()
 	solid.shape = shape
 	body.add_child(solid)
 	body.collision_layer = layer
 	body.collision_mask = mask
-	body.gravity_scale = GRAVITY / 9.8
-	body.angular_damp = 1.5
+	body.physics_material_override = skins.bounce
 	return body
 
 
+# Adds a node to a list with a limit. The oldest one out of view goes first.
 func _keep(list: Array[Node3D], node: Node3D, most: int) -> void:
 	if node.get_parent() == null:
 		add_child(node)
 	list.append(node)
 	if list.size() > most:
-		list.pop_front().queue_free()
+		var old := 0
+		for i in list.size() / 2:
+			if not cam.is_position_in_frustum(list[i].global_position):
+				old = i
+				break
+		list[old].queue_free()
+		list.remove_at(old)
 
 
-func _prop(mesh: Mesh, skin: Material, at: Vector3, radius: float, middle: float) -> void:
-	var body := StaticBody3D.new()
-	body.collision_layer = PROPS
-	var solid := CollisionShape3D.new()
-	var shape: Shape3D = SphereShape3D.new() if middle == 0.0 else CylinderShape3D.new()
-	shape.radius = radius
-	if middle > 0.0:
-		shape.height = middle * 2.0
-	solid.shape = shape
-	solid.position.y = middle
-	body.add_child(solid)
-	var node := _mesh(body, mesh, skin, Vector3.ZERO)
-	if middle == 0.0:
-		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		body.set_meta("lamp", true)
-	body.set_meta("skin", skin)
-	body.position = at
-	add_child(body)
-	props.append(body)
+func _puff(at: Vector3, push: Vector3, tint: Color, amount: int, size: float) -> void:
+	var p := CPUParticles3D.new()
+	p.mesh = skins.puff
+	p.one_shot = true
+	p.explosiveness = 0.95
+	p.amount = amount
+	p.lifetime = 0.9 + size
+	p.direction = push
+	p.spread = 40.0
+	p.initial_velocity_min = 0.2 + push.length() * 0.3
+	p.initial_velocity_max = 0.5 + push.length() * 1.2
+	p.damping_min = 1.5
+	p.damping_max = 2.5
+	p.gravity = Vector3(0, -0.15, 0)
+	p.angle_min = -180.0
+	p.angle_max = 180.0
+	p.scale_amount_min = size * 1.5
+	p.scale_amount_max = size * 3.0
+	p.scale_amount_curve = skins.grow
+	p.color = Color(tint * 0.7, 0.2)
+	p.color_ramp = skins.fade
+	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.layers = SMALL
+	p.position = at
+	p.finished.connect(p.queue_free)
+	add_child(p)
+	p.emitting = true
+
+
+# ---- Input and screen ----
+
+func _process(delta: float) -> void:
+	cooldown -= delta
+	if reload > 0.0:
+		reload -= delta
+		if reload <= 0.0:
+			ammo = MAGAZINE
+	_move_view(delta)
+	_move_bullets(delta)
+	hurt = move_toward(hurt, 0.0, delta * 0.9)
+	var playing := state == PLAY
+	cross.visible = playing
+	cross.modulate.a = (1.0 - aim) * 0.75
+	red.modulate.a = maxf(hurt, 0.35 * (LIVES - lives) / LIVES if playing else 0.0)
+	count.text = "%s\n%d statues left\n%s" % ["reloading" if reload > 0.0 else "%d / %d" % [ammo, MAGAZINE], _left(), "%d %s left" % [lives, "life" if lives == 1 else "lives"]] if playing else ""
+	smooth_ms = lerpf(smooth_ms, _gpu_ms(), 0.05)
+	info.text = "%s   %s resolution (F)   GPU %.1f ms   %d fps" % [MODES[mode], "full" if get_viewport().scaling_3d_scale == 1.0 else "77%", smooth_ms, Engine.get_frames_per_second()]
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		var speed := lerpf(0.0022, 0.0014, aim)
+		look.x -= event.relative.x * speed
+		look.y = clampf(look.y - event.relative.y * speed, -1.45, 1.45)
+		turn = (turn + event.relative).limit_length(90.0)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+		aiming = event.pressed
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		_fire()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_1, KEY_2, KEY_3, KEY_4: _set_mode(event.keycode - KEY_1)
+			KEY_R: _reload()
+			KEY_F: _set_full(get_viewport().scaling_3d_scale < 1.0)
+			KEY_ENTER, KEY_KP_ENTER:
+				if state != PLAY:
+					_start()
+			KEY_ESCAPE:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+				get_tree().change_scene_to_file("res://main.tscn")
+
+
+func _load_sound(kind: String) -> void:
+	sounds[kind] = []
+	for file: String in [kind, kind + "0", kind + "1", kind + "2"]:
+		if ResourceLoader.exists("res://game/%s.wav" % file):
+			sounds[kind].append(load("res://game/%s.wav" % file))
+
+
+# Plays one of the takes of a sound, at a place or, without one, in the player's ears.
+func _sound(kind: String, at: Variant = null, louder := 0.0, pitch := 0.0) -> void:
+	var speaker: Node = AudioStreamPlayer.new() if at == null else AudioStreamPlayer3D.new()
+	speaker.stream = sounds[kind].pick_random()
+	speaker.volume_db = louder
+	speaker.pitch_scale = pitch if pitch > 0.0 else randf_range(0.92, 1.08)
+	add_child(speaker)
+	if at != null:
+		speaker.unit_size = 7.0
+		speaker.global_position = at
+	speaker.finished.connect(speaker.queue_free)
+	speaker.play()
 
 
 # ---- Building ----
 
+# The benchmark's plain materials get stone and marble patterns. Their average color stays the same.
+func _dress_palace() -> void:
+	for key: String in materials:
+		var m: StandardMaterial3D = materials[key]
+		m.uv1_scale = Vector3(0.5, 0.5, 1.0) # repeats every 2 m, half a floor tile
+		if key in ["stone", "warm"]:
+			m.albedo_texture = load("res://game/stone.png")
+			m.normal_enabled = true
+			m.normal_texture = load("res://game/stone_normal.png")
+			m.normal_scale = 0.7
+		elif not key in ["red", "blue"]:
+			m.roughness_texture = load("res://game/marble_rough.png")
+			if key == "marble":
+				m.albedo_texture = load("res://game/marble.png")
+			elif key == "dark":
+				m.albedo_texture = load("res://game/marble_dark.png")
+				m.albedo_color = Color(0.56, 0.53, 0.53)
+
+
+func _load_parts() -> void:
+	for file: String in ["statue_pieces", "props", "gun"]:
+		var scene: Node = load("res://game/%s.glb" % file).instantiate()
+		for node in scene.get_children():
+			var part := { mesh = node.mesh, at = node.position, shape = null }
+			if file != "gun" or node.name == "Magazine":
+				part.shape = node.mesh.create_convex_shape(true, true)
+			parts[str(node.name)] = part
+		scene.free()
+	var pebble := SphereShape3D.new()
+	pebble.radius = 0.012
+	skins.pebble = pebble
+	skins.bounce = PhysicsMaterial.new()
+	skins.bounce.bounce = 0.18
+	skins.bounce.friction = 0.8
+	skins.rubble = _matte(Color(0.72, 0.66, 0.57), 0.95)
+	skins.glass = _matte(Color(0.75, 0.68, 0.55), 0.12)
+	skins.glazes = [_matte(Color(0.10, 0.30, 0.38), 0.22), _matte(Color(0.55, 0.22, 0.10), 0.4), _matte(Color(0.80, 0.76, 0.68), 0.25)]
+	var dust := StandardMaterial3D.new()
+	dust.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	dust.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	dust.vertex_color_use_as_albedo = true
+	dust.albedo_texture = load("res://game/puff.png")
+	dust.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	dust.billboard_keep_scale = true
+	dust.proximity_fade_enabled = true
+	dust.proximity_fade_distance = 0.2
+	var quad := QuadMesh.new()
+	quad.material = dust
+	skins.puff = quad
+	skins.grow = Curve.new()
+	skins.grow.add_point(Vector2(0, 0.35))
+	skins.grow.add_point(Vector2(1, 1.0))
+	skins.fade = Gradient.new()
+	skins.fade.set_color(0, Color.WHITE)
+	skins.fade.set_color(1, Color(1, 1, 1, 0))
+
+
+func _lamp(at: Vector3) -> void:
+	var globe := _matte(Color(1.0, 0.8, 0.55), 0.3)
+	globe.emission_enabled = true
+	globe.emission = Color.from_hsv(randf_range(0.065, 0.10), randf_range(0.42, 0.58), 1.0)
+	globe.emission_energy_multiplier = 11.0
+	var body := _prop(at, 0.2, 1.28)
+	body.set_meta("lamp", true)
+	_mesh(body, parts.Stand.mesh, null, parts.Stand.at)
+	_mesh(body, parts.Globe.mesh, globe, parts.Globe.at).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _vase(at: Vector3, number: int) -> void:
+	var body := _prop(at, 0.28, 1.0)
+	body.rotation.y = 0.0
+	body.set_meta("skin", skins.glazes[number % 3])
+	_mesh(body, parts.Vase.mesh, skins.glazes[number % 3], parts.Vase.at)
+
+
+func _prop(at: Vector3, radius: float, height: float) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = PROPS
+	var shape := CylinderShape3D.new()
+	shape.radius = radius
+	shape.height = height
+	var solid := CollisionShape3D.new()
+	solid.shape = shape
+	solid.position.y = height / 2.0
+	body.add_child(solid)
+	body.position = at
+	add_child(body)
+	props.append(body)
+	return body
+
+
 func _build_gun() -> void:
+	gun = load("res://game/gun.glb").instantiate()
 	cam.add_child(gun)
-	gun.scale = Vector3.ONE * 0.85
-	gun.add_child(slide)
-	var steel := _matte(Color(0.16, 0.17, 0.19), 0.35, 0.8)
-	var grip := _matte(Color(0.05, 0.05, 0.055), 0.7)
-	var glove := _matte(Color(0.25, 0.14, 0.08), 0.8)
-	_part(slide, Vector3(0.034, 0.036, 0.22), Vector3(0, 0.045, -0.06), steel)
-	_part(slide, Vector3(0.006, 0.01, 0.008), Vector3(0, 0.068, -0.16), grip) # front sight
-	_part(slide, Vector3(0.022, 0.01, 0.01), Vector3(0, 0.068, 0.04), grip) # rear sight
-	_part(gun, Vector3(0.03, 0.028, 0.2), Vector3(0, 0.014, -0.05), grip) # frame
-	_part(gun, Vector3(0.032, 0.115, 0.05), Vector3(0, -0.05, 0.03), grip, 0.25)
-	_part(gun, Vector3(0.008, 0.006, 0.055), Vector3(0, -0.032, -0.025), grip) # trigger guard
-	_part(gun, Vector3(0.006, 0.026, 0.006), Vector3(0, -0.012, -0.018), steel) # trigger
-	_part(gun, Vector3(0.052, 0.075, 0.075), Vector3(0.002, -0.05, 0.035), glove, 0.25) # hand
-	_part(gun, Vector3(0.07, 0.07, 0.3), Vector3(0.02, -0.1, 0.22), glove, 0.25) # forearm
-	var barrel := _mesh(gun, meshes.barrel, steel, Vector3(0, 0.045, -0.172), SMALL)
-	barrel.rotation.x = PI / 2.0
-	spark = _mesh(gun, meshes.spark, _glow(Color(1.0, 0.7, 0.3), 12.0), Vector3(0, 0.045, -0.21), SMALL)
+	slide = gun.get_node("Slide")
+	trigger = gun.get_node("Trigger")
+	magazine = gun.get_node("Magazine")
+	left_hand = gun.get_node("LeftHand")
+	left_home = left_hand.position
+	for node: MeshInstance3D in gun.find_children("*", "MeshInstance3D", true, false):
+		node.layers = SMALL
+		for i in node.mesh.get_surface_count():
+			var skin: StandardMaterial3D = node.mesh.surface_get_material(i)
+			if skin.resource_name in ["glove", "sleeve"]: # a leather and cloth grain
+				skin.uv1_triplanar = true
+				skin.uv1_scale = Vector3.ONE * (9.0 if skin.resource_name == "glove" else 5.0)
+				skin.normal_enabled = true
+				skin.normal_texture = load("res://game/stone_normal.png")
+	var glare := StandardMaterial3D.new()
+	glare.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glare.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	glare.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	glare.cull_mode = BaseMaterial3D.CULL_DISABLED
+	glare.albedo_color = Color(4, 4, 4)
+	glare.albedo_texture = load("res://game/flash.png")
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.16, 0.16)
+	spark = _mesh(gun, quad, glare, Vector3(0, 0.031, -0.185), SMALL)
 	spark.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	flash.position = Vector3(0, 0.05, -0.3)
+	flash.position = Vector3(0, 0.05, -0.28)
 	flash.light_color = Color(1.0, 0.72, 0.4)
-	flash.light_energy = 3.0
+	flash.light_energy = 2.5
 	flash.omni_range = 9.0
 	flash.shadow_enabled = true
 	flash.light_bake_mode = Light3D.BAKE_DISABLED # gone before it could bounce
 	gun.add_child(flash)
 
 
-func _part(parent: Node3D, size: Vector3, at: Vector3, skin: Material, tilt := 0.0) -> void:
-	var box := BoxMesh.new()
-	box.size = size
-	_mesh(parent, box, skin, at, SMALL).rotation.x = tilt
+# Rounded body parts behind the camera, for the shadow.
+func _build_figure() -> void:
+	player.add_child(figure)
+	for part: Array in [ # center, radius, length, tilt around x and z
+			[Vector3(0, 1.63, 0.06), 0.105, 0.26, 0.0, 0.0], [Vector3(0, 1.46, 0.09), 0.06, 0.2, 0.0, 0.0],
+			[Vector3(-0.09, 1.18, 0.10), 0.135, 0.62, 0.0, 0.0], [Vector3(0.09, 1.18, 0.10), 0.135, 0.62, 0.0, 0.0], [Vector3(0, 1.42, 0.10), 0.075, 0.44, 0.0, PI / 2],
+			[Vector3(-0.11, 0.5, 0.10), 0.085, 1.0, 0.06, 0.0], [Vector3(0.11, 0.5, 0.10), 0.085, 1.0, -0.06, 0.0],
+			[Vector3(-0.11, 0.05, 0.04), 0.05, 0.28, PI / 2, 0.0], [Vector3(0.11, 0.05, 0.04), 0.05, 0.28, PI / 2, 0.0]]:
+		var shape := CapsuleMesh.new()
+		shape.radius = part[1]
+		shape.height = part[2]
+		var node := _mesh(figure, shape, null, part[0], SMALL)
+		node.rotation = Vector3(part[3], 0, part[4])
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
 
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
-	red.color = Color(0.8, 0, 0, 0)
+	var fade := GradientTexture2D.new()
+	fade.gradient = Gradient.new()
+	fade.gradient.set_color(0, Color(0.4, 0, 0, 0))
+	fade.gradient.set_color(1, Color(0.4, 0, 0, 0.85))
+	fade.gradient.set_offset(0, 0.45)
+	fade.fill = GradientTexture2D.FILL_RADIAL
+	fade.fill_from = Vector2(0.5, 0.5)
+	fade.fill_to = Vector2(1.0, 0.95)
+	red.texture = fade
 	red.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	red.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	red.modulate.a = 0.0
 	layer.add_child(red)
-	cross.color = Color(1, 1, 1, 0.8)
-	cross.size = Vector2(5, 5)
+	cross.size = Vector2(4, 4)
 	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(cross)
-	for label: Label in [big, hud]:
-		label.add_theme_constant_override("outline_size", 10)
-		label.add_theme_color_override("font_outline_color", Color.BLACK)
+	for item: Array in [[title, 64, Control.PRESET_CENTER_TOP], [note, 26, Control.PRESET_CENTER], [count, 28, Control.PRESET_BOTTOM_RIGHT], [info, 16, Control.PRESET_TOP_LEFT]]:
+		var label: Label = item[0]
+		label.add_theme_font_size_override("font_size", item[1])
+		label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
+		label.add_theme_constant_override("shadow_outline_size", 6)
+		label.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		layer.add_child(label)
-	big.add_theme_font_size_override("font_size", 40)
-	big.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	big.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	hud.add_theme_font_size_override("font_size", 26)
-	hud.position = Vector2(20, 14)
-
-
-# Shared meshes and materials. Pieces that share a mesh also share its place in Fumen's scene.
-func _make_parts() -> void:
-	var box := BoxMesh.new()
-	box.size = Vector3(0.3, 0.24, 0.2)
-	var wedge := PrismMesh.new()
-	wedge.size = Vector3(0.28, 0.2, 0.18)
-	var slab := BoxMesh.new()
-	slab.size = Vector3(0.38, 0.12, 0.26)
-	meshes.chunks = [box, wedge, slab]
-	meshes.pad = _cylinder(0.8, 0.9, 0.16, 48)
-	meshes.barrel = _cylinder(0.009, 0.009, 0.03, 16)
-	meshes.casing = _cylinder(0.008, 0.008, 0.032, 10)
-	meshes.hole = _cylinder(0.035, 0.035, 0.004, 12)
-	var chip := BoxMesh.new()
-	chip.size = Vector3(0.03, 0.02, 0.025)
-	meshes.chip = chip
-	var ball := SphereMesh.new()
-	ball.radius = 0.28
-	ball.height = 0.56
-	meshes.lamp = ball
-	var star := SphereMesh.new()
-	star.radius = 0.045
-	star.height = 0.09
-	star.radial_segments = 5
-	star.rings = 2
-	meshes.spark = star
-	var person := CapsuleMesh.new()
-	person.radius = 0.2
-	person.height = 1.7
-	meshes.person = person
-	var round := BoxMesh.new()
-	round.size = Vector3(0.035, 0.035, 0.14)
-	meshes.bullet = round
-	meshes.vase = _vase()
-	meshes.tracer = _glow(Color(1.0, 0.55, 0.2), 5.0)
-	meshes.brass = _matte(Color(0.85, 0.6, 0.25), 0.3, 1.0)
-	meshes.soot = _matte(Color(0.03, 0.03, 0.03), 1.0)
-	meshes.dust = _matte(Color(0.6, 0.55, 0.48), 0.9)
-	meshes.glazes = [_matte(Color(0.1, 0.35, 0.45), 0.25), _matte(Color(0.65, 0.25, 0.12), 0.4), _matte(Color(0.85, 0.82, 0.75), 0.25)]
-
-
-func _cylinder(top: float, bottom: float, height: float, around: int) -> CylinderMesh:
-	var m := CylinderMesh.new()
-	m.top_radius = top
-	m.bottom_radius = bottom
-	m.height = height
-	m.radial_segments = around
-	return m
-
-
-# Turns a profile of (radius, height) around the vertical axis.
-func _vase() -> ArrayMesh:
-	var profile := PackedVector2Array([Vector2(0, 0), Vector2(0.16, 0), Vector2(0.17, 0.05), Vector2(0.12, 0.1), Vector2(0.22, 0.28), Vector2(0.29, 0.5),
-			Vector2(0.27, 0.68), Vector2(0.15, 0.82), Vector2(0.11, 0.9), Vector2(0.17, 1.0), Vector2(0.13, 1.0), Vector2(0.0, 0.8)])
-	var tool := SurfaceTool.new()
-	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for ring in profile.size():
-		for k in 25:
-			var a := TAU * k / 24.0
-			tool.add_vertex(Vector3(cos(a) * profile[ring].x, profile[ring].y, sin(a) * profile[ring].x))
-	for ring in profile.size() - 1:
-		for k in 24:
-			var i := ring * 25 + k
-			for corner: int in [i, i + 25, i + 1, i + 1, i + 25, i + 26]:
-				tool.add_index(corner)
-	tool.generate_normals()
-	return tool.commit()
+		label.set_anchors_and_offsets_preset(item[2], Control.PRESET_MODE_MINSIZE, 24)
+	title.offset_top = 240
+	note.grow_vertical = Control.GROW_DIRECTION_BOTH
+	count.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	count.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	info.grow_horizontal = Control.GROW_DIRECTION_END
 
 
 func _mesh(parent: Node, mesh: Mesh, skin: Material, at: Vector3, layer := 1) -> MeshInstance3D:
@@ -629,19 +928,10 @@ func _mesh(parent: Node, mesh: Mesh, skin: Material, at: Vector3, layer := 1) ->
 	return node
 
 
-func _matte(color: Color, rough := 0.8, metal := 0.0) -> StandardMaterial3D:
+func _matte(color: Color, rough := 0.8) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = rough
-	m.metallic = metal
-	return m
-
-
-func _glow(color: Color, energy: float) -> StandardMaterial3D:
-	var m := _matte(color)
-	m.emission_enabled = true
-	m.emission = color
-	m.emission_energy_multiplier = energy
 	return m
 
 
@@ -700,24 +990,3 @@ func _shape(body: StaticBody3D, shape: Shape3D, at: Vector3) -> void:
 	node.shape = shape
 	node.position = at
 	body.add_child(node)
-
-
-func _play(sound: String) -> void:
-	speaker.stream = sounds[sound]
-	speaker.play()
-
-
-# A short fading tone mixed with noise, so the game needs no sound files.
-func _wave(pitch: float, seconds: float, noise: float) -> AudioStreamWAV:
-	var rate := 22050
-	var data := PackedByteArray()
-	data.resize(int(rate * seconds) * 2)
-	for i in data.size() / 2:
-		var t := float(i) / rate
-		var level := lerpf(sin(TAU * pitch * t), randf_range(-1.0, 1.0), noise * 0.8) * pow(1.0 - t / seconds, 3.0)
-		data.encode_s16(i * 2, int(12000.0 * level))
-	var wave := AudioStreamWAV.new()
-	wave.format = AudioStreamWAV.FORMAT_16_BITS
-	wave.mix_rate = rate
-	wave.data = data
-	return wave

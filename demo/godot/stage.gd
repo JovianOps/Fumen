@@ -9,6 +9,7 @@ var cam := Camera3D.new()
 var fumen := FumenEffect.new()
 var geometry := FumenGeometry.new()
 var mover: Node3D
+var materials := {}
 var mode := 0
 var triangles := 0
 var objects := 0
@@ -42,7 +43,6 @@ func _setup() -> void:
 
 func _build() -> void:
 	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://palace/layout.json"))
-	var materials := {}
 	for key: String in data.materials:
 		var v: Array = data.materials[key]
 		var m := StandardMaterial3D.new()
