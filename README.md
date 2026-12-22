@@ -9,6 +9,7 @@ The rendering logic is shared in `core/`. Engine adapters provide texture access
 | `core/` | Shared HLSL/GLSL-compatible shader code |
 | `engines/unity/` | Unity 6 package for URP 17 and RenderGraph |
 | `engines/unreal/Fumen/` | Unreal Engine 5 plugin |
+| `engines/unreal4/Fumen/` | Unreal Engine 4.27 plugin |
 | `engines/godot/addons/fumen/` | Godot 4.3+ compositor effect |
 | `tools/sync_core.py` | Copies shared headers into each engine package and checks for stale copies |
 
@@ -40,6 +41,15 @@ Requires Unreal Engine 5.3+, deferred shading, and Substrate disabled.
 2. Set Project Settings → Global Illumination to **None** to avoid counting GI twice.
 3. Enable **Generate Mesh Distance Fields**. The mesh voxelization pass also needs a system that builds the global distance field, such as DFAO (`r.DistanceFieldAO 1`).
 4. Use the `r.Fumen.*` console variables in `FumenViewExtension.cpp` to configure Fumen.
+
+### Unreal Engine 4.27
+
+Requires Unreal Engine 4.27, deferred shading, and the D3D11/D3D12 (SM5) renderer.
+
+1. Copy `engines/unreal4/Fumen` to `<Project>/Plugins/Fumen` and rebuild.
+2. Disable SSGI (`r.SSGI.Enable 0`) while Fumen is on, to avoid counting GI twice.
+3. Enable **Generate Mesh Distance Fields** and set `r.DistanceFieldAO 1`. UE4.27 only builds the global distance field when DFAO requests it.
+4. Use the same `r.Fumen.*` console variables as the UE5 plugin.
 
 ### Godot
 

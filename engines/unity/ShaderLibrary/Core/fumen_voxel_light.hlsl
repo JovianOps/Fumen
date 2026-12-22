@@ -33,11 +33,4 @@ float4 Fumen_VoxelLight(float4 radiance, float4 geometry, float3 normal, float s
     return radiance + (1.0 - radiance.a) * g;
 }
 
-// For engines that voxelize from a signed distance field instead of triangles:
-// 1 when the surface is within half a voxel of the center, fading to 0 at one voxel.
-float Fumen_SDFCoverage(float distance, float voxelSize)
-{
-    return saturate(2.0 - 2.0 * abs(distance) / voxelSize);
-}
-
 #endif
