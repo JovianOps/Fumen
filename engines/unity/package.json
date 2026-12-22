@@ -1,8 +1,8 @@
 {
   "name": "com.fumen.ssgi",
-  "version": "0.1.0",
-  "displayName": "Fumen SSGI",
-  "description": "Open source screen-space global illumination for URP. One-bounce diffuse GI with temporal accumulation and edge-aware denoising.",
+  "version": "0.2.0",
+  "displayName": "Fumen GI",
+  "description": "Open source dynamic global illumination and reflections for URP. Screen-space rays continue into a lit voxel cache of the scene.",
   "unity": "6000.0",
   "license": "MIT",
   "dependencies": {
