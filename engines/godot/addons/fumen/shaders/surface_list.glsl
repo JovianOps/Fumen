@@ -1,0 +1,38 @@
+#[compute]
+#version 450
+#define FUMEN_GLSL
+// Lists the faces that exist, so relighting never visits empty space, and drops lighting that no longer applies.
+#include "fumen_godot.h"
+#include "core/fumen_lang.h"
+#include "core/fumen_voxel.h"
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade, prev_origin.w reset
+layout(set = 1, binding = 0, r32i) uniform readonly iimage3D face_img;
+layout(set = 1, binding = 1, r32i) uniform writeonly iimage3D radiance_img;
+layout(set = 1, binding = 2, r32i) uniform writeonly iimage3D indirect_img;
+layout(set = 1, binding = 3, std430) restrict buffer Faces { int count[4]; int faces[]; };
+
+void main()
+{
+    int n = int(frame.scene.x);
+    int c = push.origin.w;
+    ivec3 id = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(id, ivec3(n)))) return;
+    ivec3 v = push.origin.xyz + Fumen_Wrap(id - push.origin.xyz, n);
+    bool keep = push.prev_origin.w == 0 && Fumen_InWindow(v, push.prev_origin.xyz, n);
+    int capacity = n * n * n;
+    for (int f = 0; f < 6; f++)
+    {
+        ivec3 t = ivec3(id.x + c * n, id.y, id.z + f * n);
+        bool used = imageLoad(face_img, t).r != 0;
+        if (!used || !keep)
+        {
+            imageStore(radiance_img, t, ivec4(0));
+            imageStore(indirect_img, t, ivec4(0));
+        }
+        if (!used) continue;
+        int slot = atomicAdd(count[c], 1);
+        if (slot < capacity) faces[c * capacity + slot] = id.x | (id.y << 7) | (id.z << 14) | (f << 21);
+    }
+}

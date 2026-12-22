@@ -1,37 +1,59 @@
 #[compute]
 #version 450
 #define FUMEN_GLSL
-
+// One workgroup per chunk of up to 64 triangles of one mesh instance.
 #include "fumen_godot.h"
 #include "core/fumen_lang.h"
 #include "core/fumen_voxel.h"
 
 layout(local_size_x = 64) in;
-layout(set = 1, binding = 0, std430) restrict readonly buffer Triangles { vec4 triangles[]; }; // 3 per triangle: local xyz, instance in the first w
-layout(set = 1, binding = 1, std430) restrict readonly buffer Instances { vec4 instances[]; }; // 4 per instance: world rows 0-2, linear albedo
-layout(set = 1, binding = 2, rgba8) uniform writeonly image3D geometry;
-layout(set = 1, binding = 3, rgba8) uniform writeonly image3D geometry_normal;
+layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade
+layout(set = 1, binding = 0, r32i) uniform iimage3D face_img;
+layout(set = 1, binding = 1, r32i) uniform writeonly iimage3D occupancy_img;
+layout(set = 1, binding = 2, std430) restrict readonly buffer Vertices { float vertices[]; };
+layout(set = 1, binding = 3, std430) restrict readonly buffer Indices { int indices[]; };
+layout(set = 1, binding = 4, std430) restrict readonly buffer Chunks { ivec4 chunks[]; }; // first index, triangles, first vertex, instance
+layout(set = 1, binding = 5, std430) restrict readonly buffer Instances { vec4 instances[]; };
 
-void Fumen_WriteGeometry(ivec3 texel, vec3 albedo, vec3 normal)
+int instance;
+bool two_sided;
+
+#include "core/fumen_surface_pack.h"
+
+void WriteFace(ivec3 texel, vec3 normal)
 {
-    imageStore(geometry, texel, vec4(albedo, 1.0));
-    imageStore(geometry_normal, texel, vec4(normal * 0.5 + 0.5, 1.0));
+    int n = int(frame.scene.x);
+    // Max keeps the winner stable when several triangles share a voxel.
+    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, texel.z + Fumen_FaceOf(normal) * n), Fumen_PackFace(instance, normal));
+}
+
+void Fumen_WriteSurface(ivec3 texel, vec3 normal)
+{
+    WriteFace(texel, normal);
+    if (two_sided) WriteFace(texel, -normal);
+    imageStore(occupancy_img, texel, ivec4(0));
 }
 
 #include "core/fumen_voxelize.h"
 
-vec3 ToWorld(vec4 local, int instance)
+vec3 World(int index, int base)
 {
-    vec4 p = vec4(local.xyz, 1.0);
-    return vec3(dot(instances[instance * 4], p), dot(instances[instance * 4 + 1], p), dot(instances[instance * 4 + 2], p));
+    int i = (indices[index] + base) * 3;
+    vec4 p = vec4(vertices[i], vertices[i + 1], vertices[i + 2], 1.0);
+    return vec3(dot(instances[instance * 5], p), dot(instances[instance * 5 + 1], p), dot(instances[instance * 5 + 2], p));
 }
 
 void main()
 {
-    int id = int(gl_GlobalInvocationID.x);
-    if (id >= int(frame.misc.z)) return;
-    vec4 t0 = triangles[id * 3];
-    int instance = int(t0.w);
-    Fumen_VoxelizeTriangle(ToWorld(t0, instance), ToWorld(triangles[id * 3 + 1], instance), ToWorld(triangles[id * 3 + 2], instance),
-                           instances[instance * 4 + 3].rgb, frame.voxel_params.x, ivec3(frame.voxel_origin.xyz), int(frame.voxel_params.y));
+    ivec4 chunk = chunks[gl_WorkGroupID.x];
+    int t = int(gl_LocalInvocationID.x);
+    if (t >= chunk.y) return;
+    instance = chunk.w;
+    two_sided = instances[instance * 5 + 4].w >= 2.0;
+    bool flip = instances[instance * 5 + 3].w < 0.0;
+    int i = chunk.x + t * 3;
+    vec3 a = World(i, chunk.z);
+    vec3 b = World(i + (flip ? 2 : 1), chunk.z);
+    vec3 c = World(i + (flip ? 1 : 2), chunk.z);
+    Fumen_VoxelizeTriangle(a, b, c, frame.cascade[push.origin.w].w, push.origin.xyz, int(frame.scene.x));
 }

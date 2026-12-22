@@ -1,18 +1,18 @@
 #[compute]
 #version 450
 #define FUMEN_GLSL
+#define FUMEN_GBUFFER
+#define FUMEN_VELOCITY_BINDING 2
 
 #include "fumen_godot.h"
 
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 1, binding = 0) uniform sampler2D trace_tex;    // nearest
-layout(set = 1, binding = 1) uniform sampler2D history_tex;  // linear
-layout(set = 1, binding = 2) uniform sampler2D velocity_tex; // nearest, uv-space motion (current - previous)
-layout(set = 1, binding = 3, rgba16f) uniform writeonly image2D out_history;
+layout(set = 1, binding = 3) uniform sampler2D trace_tex;    // nearest
+layout(set = 1, binding = 4) uniform sampler2D history_tex;  // linear
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D out_history;
 
 vec4 Fumen_TraceAt(vec2 uv) { return textureLod(trace_tex, uv, 0.0); }
 vec4 Fumen_HistoryAt(vec2 uv) { return textureLod(history_tex, uv, 0.0); }
-vec2 Fumen_PrevUV(vec2 uv) { return uv - textureLod(velocity_tex, uv, 0.0).xy; }
 
 #include "core/fumen_lang.h"
 #include "core/fumen_temporal.h"

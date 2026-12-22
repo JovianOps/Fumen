@@ -48,6 +48,16 @@ float Fumen_Noise(float2 p, float f)
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
 
+// Two independent random numbers per pixel. Shifting Fumen_Noise by a constant only offsets its value, so
+// two shifted copies would put every ray on one curve instead of covering the hemisphere.
+// The additive R2 sequence spreads the samples of successive frames evenly.
+float2 Fumen_Noise2(float2 p, float f)
+{
+    float2 u = float2(frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))),
+                      frac(43.7585453 * frac(dot(p, float2(0.00834531, 0.07368247)))));
+    return frac(u + float2(frac(f * 0.7548776662), frac(f * 0.5698402910)));
+}
+
 // Cosine-weighted direction in the hemisphere around n.
 float3 Fumen_CosineDir(float2 u, float3 n)
 {

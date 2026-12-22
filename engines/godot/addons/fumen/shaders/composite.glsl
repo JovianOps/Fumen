@@ -1,14 +1,24 @@
 #[compute]
 #version 450
 #define FUMEN_GLSL
+#define FUMEN_GBUFFER
 
 #include "fumen_godot.h"
 #include "core/fumen_lang.h"
-#include "core/fumen_composite.h"
+#include "core/fumen_voxel.h"
+#include "core/fumen_surface_pack.h"
+#include "fumen_godot_scene.h"
+#include "core/fumen_surface.h"
 
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 1, binding = 0, rgba16f) uniform image2D color_img; // scene color, modified in place
-layout(set = 1, binding = 1) uniform sampler2D gi_tex;           // linear, trace resolution
+layout(set = 1, binding = 2) uniform sampler2D gi_tex;           // nearest, trace resolution
+layout(set = 1, binding = 3, rgba16f) uniform image2D color_img; // scene color, modified in place
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D out_lit; // result at trace resolution, read by next frame's rays
+
+vec4 Fumen_GIAt(vec2 uv) { return textureLod(gi_tex, uv, 0.0); }
+
+#include "core/fumen_composite.h"
+#include "core/fumen_upsample.h"
 
 void main()
 {
@@ -16,6 +26,17 @@ void main()
     if (any(greaterThanEqual(id, ivec2(frame.screen.zw)))) return;
     vec2 uv = (vec2(id) + 0.5) * frame.screen.xy;
     vec4 c = imageLoad(color_img, id);
-    c.rgb = Fumen_Composite(c.rgb, textureLod(gi_tex, uv, 0.0), frame.params.x, frame.params.y);
-    imageStore(color_img, id, c);
+    if (!Fumen_IsSky(uv))
+    {
+        vec3 albedo = Fumen_GuessAlbedo(c.rgb);
+        if (frame.misc.z > 0.5)
+        {
+            int instance = Fumen_SurfaceInstance(Fumen_Position(uv), Fumen_Normal(uv));
+            if (instance >= 0) albedo = instances[instance * 5 + 3].rgb;
+        }
+        c.rgb = Fumen_CompositeWithAlbedo(c.rgb, albedo, Fumen_Upsample(uv, frame.texel.zw, frame.texel.xy), frame.params.x, frame.params.y);
+        imageStore(color_img, id, c);
+    }
+    ivec2 div = ivec2(round(frame.screen.zw * frame.texel.xy));
+    if (id % div == ivec2(0)) imageStore(out_lit, id / div, c);
 }
