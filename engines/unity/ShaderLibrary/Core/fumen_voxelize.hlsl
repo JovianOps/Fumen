@@ -59,10 +59,11 @@ void Fumen_VoxelizeTriangle(float3 a, float3 b, float3 c, float voxelSize, int3 
         FUMEN_LOOP for (int v = v0; v <= v1; v++)
         {
             float2 p = float2(float(u) + 0.5, float(v) + 0.5);
-            // Conservative: keep cells whose center is within half a cell diagonal of the triangle.
-            if (side * Fumen_Edge(p, A.xy, B.xy) < -0.71) continue;
-            if (side * Fumen_Edge(p, B.xy, C.xy) < -0.71) continue;
-            if (side * Fumen_Edge(p, C.xy, A.xy) < -0.71) continue;
+            // Keep cells whose center is within half a cell of the triangle. Slightly under half, so an edge
+            // on a cell boundary does not spill into the next cell and block rays there.
+            if (side * Fumen_Edge(p, A.xy, B.xy) < -0.49) continue;
+            if (side * Fumen_Edge(p, B.xy, C.xy) < -0.49) continue;
+            if (side * Fumen_Edge(p, C.xy, A.xy) < -0.49) continue;
             float w = clamp(A.z - (N.x * (p.x - A.x) + N.y * (p.y - A.y)) / N.z, w0, w1);
             int3 q = Fumen_FromDominant(int3(u, v, int(floor(w))), axis);
             if (Fumen_InWindow(q, origin, n))

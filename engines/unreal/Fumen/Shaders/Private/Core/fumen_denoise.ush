@@ -15,7 +15,7 @@ float4 Fumen_Denoise(float2 uv, float2 texel, float radius)
     float4 center = Fumen_GIAt(uv);
     if (radius <= 0.0 || Fumen_IsSky(uv)) return center;
 
-    float depth = Fumen_ViewDepth(Fumen_Position(uv));
+    float depth = FUMEN_SCENE_DEPTH(uv);
     float3 n = Fumen_Normal(uv);
     float4 sum = center;
     float wsum = 1.0;
@@ -24,7 +24,7 @@ float4 Fumen_Denoise(float2 uv, float2 texel, float radius)
         float a = float(k) * 0.785398163;
         float reach = ((k & 1) == 1) ? 2.0 : 1.0; // diagonals reach further
         float2 suv = uv + float2(cos(a), sin(a)) * (reach * radius) * texel;
-        float wDepth = exp(-abs(Fumen_ViewDepth(Fumen_Position(suv)) - depth) / (0.05 * depth + 0.001));
+        float wDepth = exp(-abs(FUMEN_SCENE_DEPTH(suv) - depth) / (0.05 * depth + 0.001));
         float wNormal = pow(saturate(dot(n, Fumen_Normal(suv))), 8.0);
         float w = wDepth * wNormal;
         sum += Fumen_GIAt(suv) * w;

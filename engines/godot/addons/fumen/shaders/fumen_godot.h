@@ -20,6 +20,7 @@ layout(set = 0, binding = 0, std140) uniform FumenFrame
     vec4 ambient;           // flat ambient the engine already applies
     vec4 sky[6];            // radiance from +x -x +y -y +z -z
     vec4 cascade[FUMEN_CASCADES]; // xyz window min (voxels), w voxel size
+    vec4 depth_scale;       // view depth = (x * d + y) / (z * d + w) for raw depth d
 } frame;
 
 #ifdef FUMEN_GBUFFER
@@ -37,11 +38,24 @@ vec3 Fumen_Position(vec2 uv)
     return h.xyz / h.w;
 }
 
+#ifdef FUMEN_GEOMETRY_BINDING
+layout(set = 1, binding = FUMEN_GEOMETRY_BINDING) uniform sampler2D geometry_tex; // written by prepare.glsl
+#define FUMEN_SCENE_DEPTH(uv) textureLod(geometry_tex, uv, 0.0).w
+vec3 Fumen_Normal(vec2 uv) { return textureLod(geometry_tex, uv, 0.0).xyz; }
+#else
 vec3 Fumen_Normal(vec2 uv)
 {
     vec3 n = textureLod(normal_tex, uv, 0.0).xyz * 2.0 - 1.0;
     return normalize(mat3(frame.inv_view) * n);
 }
+
+#define FUMEN_SCENE_DEPTH(uv) Fumen_SceneDepth(uv)
+float Fumen_SceneDepth(vec2 uv)
+{
+    float d = max(Fumen_RawDepth(uv), 1e-7);
+    return (frame.depth_scale.x * d + frame.depth_scale.y) / (frame.depth_scale.z * d + frame.depth_scale.w);
+}
+#endif
 
 float Fumen_ViewDepth(vec3 p) { return -(frame.view * vec4(p, 1.0)).z; }
 

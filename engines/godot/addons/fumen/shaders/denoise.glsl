@@ -2,6 +2,7 @@
 #version 450
 #define FUMEN_GLSL
 #define FUMEN_GBUFFER
+#define FUMEN_GEOMETRY_BINDING 4
 
 #include "fumen_godot.h"
 

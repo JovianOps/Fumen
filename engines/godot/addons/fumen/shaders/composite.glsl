@@ -14,6 +14,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 1, binding = 2) uniform sampler2D gi_tex;           // nearest, trace resolution
 layout(set = 1, binding = 3, rgba16f) uniform image2D color_img; // scene color, modified in place
 layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D out_lit; // result at trace resolution, read by next frame's rays
+layout(set = 1, binding = 5) uniform sampler2D geometry_tex;     // written by prepare.glsl
+#define FUMEN_GI_DEPTH(uv) textureLod(geometry_tex, uv, 0.0).w
+#define FUMEN_GI_NORMAL(uv) textureLod(geometry_tex, uv, 0.0).xyz
 
 vec4 Fumen_GIAt(vec2 uv) { return textureLod(gi_tex, uv, 0.0); }
 

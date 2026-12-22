@@ -6,7 +6,7 @@
 //   int   Fumen_Resolution()                              voxels per axis
 //   int3  Fumen_CascadeOrigin(int c)                      window min corner, in voxels of cascade c
 //   float Fumen_CascadeSize(int c)                        voxel size in world units, growing with c
-//   int   Fumen_LoadDistance(int3 texel, int c)           output of Fumen_DistanceAxis; 0 = occupied
+//   int   Fumen_LoadDistance(int3 texel, int c)           output of Fumen_DistanceAxis; occupied = FUMEN_OCCUPIED + face bits
 //   int   Fumen_LoadFace(int3 texel, int c, int face)     Fumen_PackFace value; 0 = no surface
 //   int   Fumen_LoadRadiance(int3 texel, int c, int face) Fumen_PackRadiance value
 //   float3 Fumen_Sky(float3 dir)                          radiance of rays that leave the scene
@@ -72,14 +72,13 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, float escape, i
         }
         h.texel = Fumen_Wrap(v, n);
         int d = Fumen_LoadDistance(h.texel, h.cascade);
-        if (d == 0)
+        if (d >= FUMEN_OCCUPIED)
         {
             float best = 0.02;
             FUMEN_LOOP for (int f = 0; f < 6; f++)
             {
-                int word = Fumen_LoadFace(h.texel, h.cascade, f);
-                if (word == 0) continue;
-                float facing = -dot(Fumen_FaceNormal(word), dir);
+                if (((d >> f) & 1) == 0) continue;
+                float facing = -dot(Fumen_FaceNormal(Fumen_LoadFace(h.texel, h.cascade, f)), dir);
                 if (facing > best)
                 {
                     best = facing;
@@ -111,8 +110,9 @@ float3 Fumen_SurfaceTrace(float3 pos, float3 n, float3 dir, float jitter)
 {
     int c = Fumen_CascadeAt(pos, 1.0 + 4.0 * jitter);
     if (c >= FUMEN_CASCADES) return Fumen_Sky(dir);
-    // One voxel along the normal: past the voxel that holds this surface and possibly its other side.
-    FumenHit h = Fumen_SceneTrace(pos + n * Fumen_CascadeSize(c), dir, 1000000.0, 1.5, c);
+    // Just over one voxel along the normal: past the voxel that holds this surface and possibly its other
+    // side, even when the surface lies exactly on a voxel boundary.
+    FumenHit h = Fumen_SceneTrace(pos + n * (Fumen_CascadeSize(c) * 1.02), dir, 1000000.0, 1.5, c);
     return Fumen_HitRadiance(h, dir);
 }
 

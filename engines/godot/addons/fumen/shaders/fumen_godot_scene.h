@@ -6,7 +6,7 @@
 #endif
 layout(set = 2, binding = 0, r32i) uniform readonly iimage3D face_img;
 layout(set = 2, binding = 1, r32i) uniform FUMEN_RADIANCE_ACCESS iimage3D radiance_img;
-layout(set = 2, binding = 2, r32i) uniform readonly iimage3D distance_img;
+layout(set = 2, binding = 2) uniform usampler3D distance_tex;
 // 5 per instance: world rows 0-2; linear albedo, winding sign; emission, metallic (+2 = two-sided)
 layout(set = 2, binding = 3, std430) restrict readonly buffer Instances { vec4 instances[]; };
 
@@ -18,7 +18,7 @@ ivec3 Fumen_FaceTexel(ivec3 t, int c, int face)
     int n = Fumen_Resolution();
     return ivec3(t.x + c * n, t.y, t.z + face * n);
 }
-int Fumen_LoadDistance(ivec3 t, int c) { return imageLoad(distance_img, Fumen_FaceTexel(t, c, 0)).r; }
+int Fumen_LoadDistance(ivec3 t, int c) { return int(texelFetch(distance_tex, Fumen_FaceTexel(t, c, 0), 0).r); }
 int Fumen_LoadFace(ivec3 t, int c, int face) { return imageLoad(face_img, Fumen_FaceTexel(t, c, face)).r; }
 int Fumen_LoadRadiance(ivec3 t, int c, int face) { return imageLoad(radiance_img, Fumen_FaceTexel(t, c, face)).r; }
 vec3 Fumen_Sky(vec3 d)

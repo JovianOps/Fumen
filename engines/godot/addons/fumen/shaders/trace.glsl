@@ -3,6 +3,7 @@
 #define FUMEN_GLSL
 #define FUMEN_GBUFFER
 #define FUMEN_VELOCITY_BINDING 3
+#define FUMEN_GEOMETRY_BINDING 5
 
 #include "fumen_godot.h"
 #include "core/fumen_lang.h"

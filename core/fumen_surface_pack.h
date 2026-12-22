@@ -5,6 +5,7 @@
 #define FUMEN_MAX_INSTANCES 32766 // instance + 1 has to fit in 15 bits
 #define FUMEN_DISTANCE_RADIUS 12  // longest empty step, in voxels
 #define FUMEN_DISTANCE_MAX 13     // "nothing within the radius"
+#define FUMEN_OCCUPIED 64         // finished grid only: voxel with surfaces, plus one bit per face present
 
 // ---- Packing ----
 

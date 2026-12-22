@@ -6,19 +6,19 @@ extends CompositorEffect
 ## Add a FumenGeometry node to the scene to feed the surface cache; without it only on-screen light bounces.
 
 const SHADER_DIR := "res://addons/fumen/shaders/"
-const KERNELS := ["surface_clear", "voxelize", "distance", "surface_list", "surface_light", "trace", "temporal", "denoise", "composite"]
+const KERNELS := ["surface_clear", "voxelize", "distance", "surface_list", "surface_light", "prepare", "trace", "temporal", "denoise", "composite"]
 const CTX := &"fumen"
 const CASCADES := 3 # must match FUMEN_CASCADES in fumen_godot.h
 const CASCADE_SCALE := 4.0
 const FACES := 6
-const UBO_SIZE := 608 # 5 mat4 + 18 vec4, std140; must match fumen_godot.h
+const UBO_SIZE := 624 # 5 mat4 + 19 vec4, std140; must match fumen_godot.h
 ## Windows move in steps of this many voxels, so walking does not re-voxelize every frame.
 const ORIGIN_SNAP := 4
 
 @export_range(0.0, 4.0) var intensity := 1.0
 ## Darkens direct light near occluders. Traced bounce light is already occluded, so this is only a stylistic extra.
 @export_range(0.0, 1.0) var ao_strength := 0.0
-@export_range(1, 8) var rays_per_pixel := 2
+@export_range(1, 8) var rays_per_pixel := 1
 @export_range(4, 64) var steps := 16
 ## World-space length of the screen-space part of a ray.
 @export var max_distance := 3.0
@@ -133,6 +133,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 	var history_valid := tsize == _last_size and buffers.has_texture(CTX, &"history_a")
 	_last_size = tsize
 	var trace := _texture(buffers, &"trace", tsize)
+	var geometry := _texture(buffers, &"geometry", tsize)
 	var filter_a := _texture(buffers, &"filter_a", tsize)
 	var filter_b := _texture(buffers, &"filter_b", tsize)
 	var lit := _texture(buffers, &"lit", tsize)
@@ -198,6 +199,8 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 	for c in CASCADES:
 		var o := _cascade_origin[c]
 		vectors.append(Vector4(o.x, o.y, o.z, _cascade_size[c]))
+	var inv := projection.inverse()
+	vectors.append(Vector4(-inv.z.z, -inv.w.z, inv.z.w, inv.w.w))
 	for v in vectors:
 		f.append_array(PackedFloat32Array([v.x, v.y, v.z, v.w]))
 	_prev_vp = vp
@@ -213,24 +216,25 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 		_voxelize(rebuild, prev_origin, reset)
 	var scene_set := []
 	if FumenGeometry.is_ready():
-		scene_set = [_img(0, _faces), _img(1, _radiance), _img(2, _distance), _buf(3, FumenGeometry.instances)]
+		scene_set = [_img(0, _faces), _img(1, _radiance), _tex(2, _point, _distance), _buf(3, FumenGeometry.instances)]
 	else:
-		scene_set = [_img(0, _faces), _img(1, _radiance), _img(2, _distance), _buf(3, _face_list)] # bound but never read
+		scene_set = [_img(0, _faces), _img(1, _radiance), _tex(2, _point, _distance), _buf(3, _face_list)] # bound but never read
 	if world:
 		for c in CASCADES:
 			_dispatch("surface_light", [_img(0, _indirect), _buf(1, _face_list), _buf(2, FumenGeometry.lights)],
 					Vector3i((surface_updates + 63) / 64, 1, 1), scene_set, _push(_cascade_origin[c], c, Vector3i.ZERO, 0))
 
-	_dispatch("trace", gbuffer + [_tex(2, _linear, lit if history_valid else color), _tex(3, _point, velocity), _img(4, trace)], groups, scene_set)
+	_dispatch("prepare", gbuffer + [_img(2, geometry)], groups)
+	_dispatch("trace", gbuffer + [_tex(2, _linear, lit if history_valid else color), _tex(3, _point, velocity), _img(4, trace), _tex(5, _point, geometry)], groups, scene_set)
 	_dispatch("temporal", gbuffer + [_tex(2, _point, velocity), _tex(3, _point, trace), _tex(4, _linear, hist_read), _img(5, hist_write)], groups)
 	var gi := hist_write
 	if denoise_radius > 0.0:
 		for i in denoise_passes:
 			var target := filter_a if i % 2 == 0 else filter_b
 			var radius := PackedFloat32Array([denoise_radius * (1 << i), 0, 0, 0, 0, 0, 0, 0])
-			_dispatch("denoise", gbuffer + [_tex(2, _point, gi), _img(3, target)], groups, [], radius.to_byte_array())
+			_dispatch("denoise", gbuffer + [_tex(2, _point, gi), _img(3, target), _tex(4, _point, geometry)], groups, [], radius.to_byte_array())
 			gi = target
-	_dispatch("composite", gbuffer + [_tex(2, _point, gi), _img(3, color), _img(4, lit)],
+	_dispatch("composite", gbuffer + [_tex(2, _point, gi), _img(3, color), _img(4, lit), _tex(5, _point, geometry)],
 			Vector3i((size.x + 7) / 8, (size.y + 7) / 8, 1), scene_set)
 
 
@@ -246,7 +250,7 @@ func _voxelize(c: int, prev_origin: Vector3i, reset: bool) -> void:
 	_dispatch("distance", [_img(0, _scratch[1]), _img(1, _scratch[0])], vg, [], _push(origin, c, Vector3i.ZERO, 1))
 	_dispatch("distance", [_img(0, _scratch[0]), _img(1, _distance)], vg, [], _push(origin, c, Vector3i.ZERO, 2))
 	_rd.buffer_clear(_face_list, c * 4, 4)
-	_dispatch("surface_list", [_img(0, _faces), _img(1, _radiance), _img(2, _indirect), _buf(3, _face_list)], vg, [],
+	_dispatch("surface_list", [_img(0, _faces), _img(1, _radiance), _img(2, _indirect), _buf(3, _face_list), _img(4, _distance)], vg, [],
 			_push(origin, c, prev_origin, 1 if reset else 0))
 
 
@@ -263,6 +267,8 @@ func _create_scene(n: int) -> void:
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT
 	_radiance = _rd.texture_create(fmt, RDTextureView.new())
 	_indirect = _rd.texture_create(fmt, RDTextureView.new())
+	fmt.format = RenderingDevice.DATA_FORMAT_R8_UINT
+	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT | RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT
 	fmt.depth = n
 	_distance = _rd.texture_create(fmt, RDTextureView.new())
 	fmt.width = n

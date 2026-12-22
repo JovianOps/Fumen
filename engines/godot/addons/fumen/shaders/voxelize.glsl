@@ -9,7 +9,7 @@
 layout(local_size_x = 64) in;
 layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade
 layout(set = 1, binding = 0, r32i) uniform iimage3D face_img;
-layout(set = 1, binding = 1, r32i) uniform writeonly iimage3D occupancy_img;
+layout(set = 1, binding = 1, r8ui) uniform writeonly uimage3D occupancy_img;
 layout(set = 1, binding = 2, std430) restrict readonly buffer Vertices { float vertices[]; };
 layout(set = 1, binding = 3, std430) restrict readonly buffer Indices { int indices[]; };
 layout(set = 1, binding = 4, std430) restrict readonly buffer Chunks { ivec4 chunks[]; }; // first index, triangles, first vertex, instance
@@ -31,7 +31,7 @@ void Fumen_WriteSurface(ivec3 texel, vec3 normal)
 {
     WriteFace(texel, normal);
     if (two_sided) WriteFace(texel, -normal);
-    imageStore(occupancy_img, texel, ivec4(0));
+    imageStore(occupancy_img, texel, uvec4(0));
 }
 
 #include "core/fumen_voxelize.h"

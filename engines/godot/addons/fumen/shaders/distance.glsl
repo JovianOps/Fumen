@@ -9,10 +9,10 @@
 
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade, prev_origin.w axis
-layout(set = 1, binding = 0, r32i) uniform readonly iimage3D src_img;
-layout(set = 1, binding = 1, r32i) uniform writeonly iimage3D dst_img;
+layout(set = 1, binding = 0, r8ui) uniform readonly uimage3D src_img;
+layout(set = 1, binding = 1, r8ui) uniform writeonly uimage3D dst_img;
 
-int Fumen_LoadDistanceSource(ivec3 texel) { return imageLoad(src_img, texel).r; }
+int Fumen_LoadDistanceSource(ivec3 texel) { return int(imageLoad(src_img, texel).r); }
 
 #include "core/fumen_surface_build.h"
 
@@ -24,5 +24,5 @@ void main()
     int axis = push.prev_origin.w;
     int d = Fumen_DistanceAxis(id, axis, push.origin.xyz, n);
     // The last axis writes the cascade's slot in the shared grid.
-    imageStore(dst_img, axis == 2 ? ivec3(id.x + push.origin.w * n, id.yz) : id, ivec4(d));
+    imageStore(dst_img, axis == 2 ? ivec3(id.x + push.origin.w * n, id.yz) : id, uvec4(d));
 }

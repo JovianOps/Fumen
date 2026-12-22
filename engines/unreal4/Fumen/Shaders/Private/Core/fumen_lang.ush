@@ -32,6 +32,11 @@
 
 #define FUMEN_TWO_PI 6.28318530718
 
+// View depth of the scene at uv. Adapters can define a cheaper version than rebuilding the position.
+#ifndef FUMEN_SCENE_DEPTH
+#define FUMEN_SCENE_DEPTH(uv) Fumen_ViewDepth(Fumen_Position(uv))
+#endif
+
 bool Fumen_Outside01(float2 uv)
 {
     return uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0;
