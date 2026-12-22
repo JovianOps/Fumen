@@ -121,12 +121,16 @@ func _need_help(delta: float) -> void:
 		wait = 1.0
 		game._say("Thanks. Stay close.")
 	elif stone <= 0.0:
-		state = STONE
-		for node: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
-			if node != spark:
-				node.material_override = rock
+		petrify()
 		game._sound("crumble", position + Vector3.UP, 2.0)
 		game._say("")
+
+
+func petrify() -> void:
+	state = STONE
+	for node: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
+		if node != spark:
+			node.material_override = rock
 
 
 # Picks the nearest hunting statue in sight, shoots it, and warns when it moves.
@@ -187,7 +191,7 @@ func _fire() -> void:
 	kick = 1.0
 	var muzzle := spark.global_position
 	var to: Vector3 = target.body.position + Vector3(0, 1.8, 0) - muzzle
-	game._shoot(muzzle, (to.normalized() + game._scatter(0.075)).normalized(), false)
+	game._shoot(muzzle, (to.normalized() + game._scatter(0.075)).normalized(), false, 2)
 	spark.rotation.z = randf() * TAU
 	game._sound("shot", muzzle, 2.0, randf_range(0.93, 0.97))
 

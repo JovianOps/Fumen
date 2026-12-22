@@ -1,6 +1,6 @@
 """Models, textures and sounds for the palace shooter. The results are in demo/godot/game, so only run this to change them.
 
-Usage: blender -b --factory-startup -P demo/make_game_assets.py -- [gun] [statue] [props] [partner] [textures] [sounds]
+Usage: blender -b --factory-startup -P demo/make_game_assets.py -- [gun] [m4] [ak] [crate] [statue] [props] [partner] [textures] [sounds]
 """
 import math
 import random
@@ -153,6 +153,90 @@ def export(file, texcoords=False):
 BORE = .031
 
 
+# Hands: fingers as chains of joints, melted together and smoothed.
+RIGHT = [  # chains of (x, y, z, radius)
+    [(.0225, -.040, .055, .017), (.0215, -.026, .012, .0118), (.0185, -.0215, -.018, .0100), (.0120, -.0165, -.0405, .0086), (.0000, -.0155, -.0460, .0078)],
+    [(.0230, -.050, .055, .016), (.0235, -.046, .008, .0118), (.0180, -.047, -.0205, .0104), (-.0020, -.048, -.0285, .0096), (-.0165, -.049, -.0195, .0088), (-.0205, -.050, -.002, .0080)],
+    [(.0230, -.066, .058, .016), (.0235, -.065, .013, .0116), (.0180, -.0665, -.0160, .0102), (-.0020, -.0675, -.0240, .0094), (-.0165, -.0685, -.0150, .0086), (-.0205, -.0695, .002, .0078)],
+    [(.0220, -.080, .062, .015), (.0225, -.0825, .020, .0104), (.0175, -.0850, -.0095, .0092), (-.0020, -.0860, -.0170, .0084), (-.0155, -.0870, -.0085, .0078), (-.0190, -.0875, .006, .0072)],
+    [(.0160, -.030, .066, .0185), (-.0060, -.010, .057, .0140), (-.0185, .0000, .032, .0112), (-.0205, .0035, .0050, .0098), (-.0200, .0040, -.0160, .0085)],
+    [(.0200, -.052, .066, .0235), (.0190, -.070, .078, .0260), (.0230, -.078, .105, .0290), (.0290, -.092, .150, .0300)],
+]
+LEFT = [
+    [(-.0330, -.052, .030, .0165), (-.0330, -.0450, -.012, .0120), (-.0170, -.0445, -.0450, .0108), (.0060, -.0440, -.0500, .0100), (.0270, -.0430, -.0370, .0092), (.0345, -.0410, -.0160, .0084)],
+    [(-.0330, -.064, .030, .0165), (-.0335, -.0640, -.008, .0118), (-.0170, -.0650, -.0400, .0106), (.0060, -.0650, -.0450, .0098), (.0270, -.0640, -.0320, .0090), (.0350, -.0620, -.0120, .0082)],
+    [(-.0330, -.078, .032, .0160), (-.0330, -.0820, -.002, .0112), (-.0170, -.0840, -.0320, .0100), (.0060, -.0845, -.0370, .0092), (.0260, -.0835, -.0250, .0086), (.0340, -.0815, -.0060, .0078)],
+    [(-.0320, -.038, .028, .0160), (-.0310, -.0270, -.014, .0114), (-.0200, -.0400, -.0560, .0100), (.0020, -.0420, -.0640, .0092), (.0200, -.0420, -.0520, .0086)],
+    [(-.0320, -.040, .040, .0180), (-.0290, -.0180, .018, .0140), (-.0275, -.0060, -.012, .0115), (-.0240, -.0010, -.0360, .0100), (-.0215, .0010, -.0540, .0086)],
+    [(-.0350, -.062, .040, .0235), (-.0420, -.072, .062, .0255), (-.0560, -.084, .098, .0285), (-.0800, -.104, .150, .0300)],
+]
+
+
+def arms(pairs):
+    glove = material("glove", (.050, .044, .038), 0, .66)
+    sleeve = material("sleeve", (.15, .16, .115), 0, .92)
+    for name, chains, elbow, out in pairs:
+        bm = bmesh.new()
+        for chain in chains:
+            for p, q in zip(chain, chain[1:]):
+                a, b = Vector(p[:3]), Vector(q[:3])
+                steps = max(2, int((b - a).length / .003))
+                for i in range(steps + 1):
+                    f = i / steps
+                    bmesh.ops.create_icosphere(bm, subdivisions=2, radius=p[3] + (q[3] - p[3]) * f, matrix=Matrix.Translation(a.lerp(b, f)))
+        hand = new(name, bm, glove)
+        for kind, value in (("REMESH", .0016), ("SMOOTH", 5)):
+            m = hand.modifiers.new(kind, kind)
+            if kind == "REMESH":
+                m.mode, m.voxel_size = "VOXEL", value
+            else:
+                m.factor, m.iterations = .5, value
+        apply(hand)
+        # Leather grain, by pushing vertices along their normals.
+        for v in hand.data.vertices:
+            c = v.co
+            grain = math.sin(c.x * 900 + 2 * math.sin(c.y * 400)) * math.sin(c.y * 800 + c.z * 300) * math.sin(c.z * 950)
+            v.co = c + v.normal * grain * .00015
+        d = hand.modifiers.new("d", "DECIMATE")
+        d.ratio = min(1.0, 9000 / max(1, len(hand.data.polygons) * 2))
+        apply(hand)
+        hand.data.materials.clear()
+        hand.data.materials.append(glove)
+        extra = []
+        pad = material("pad", (.020, .020, .021), 0, .5)
+        for chain in chains[1:4] if name == "RightHand" else chains[:3]:
+            a, b, c = (Vector(q[:3]) for q in chain[:3])
+            out = Vector(out).normalized()
+            for p, q, r in ((a, b, chain[1][3]), (b, c, chain[2][3])):
+                m = p.lerp(q, .72) + out * r * .86
+                plate_ = block("pad", m, (.0075, .0125, (q - p).length * .42), pad, (q - p).to_track_quat("Z", "Y").to_matrix().to_4x4())
+                extra.append(bevel(plate_, .0028, 3))
+        # Folded sleeve down to the elbow.
+        w = Vector(chains[-1][-1][:3])
+        axis = (Vector(elbow) - w).normalized()
+        side = axis.cross(Vector((0, 1, 0))).normalized()
+        up = side.cross(axis)
+        length = (Vector(elbow) - w).length
+        bm = bmesh.new()
+        rings = []
+        for i in range(90):
+            f = i / 89
+            ring = []
+            for k in range(48):
+                a = TAU * k / 48
+                fold = math.sin(f * 38 + 2.5 * math.sin(a + f * 9) + a) * (.5 + .5 * math.sin(a * 2 + f * 17)) + .5 * math.sin(f * 83 + 3 * math.sin(a * 2 + 1))
+                r = .036 + .022 * f + .0024 * fold
+                if f < .03:
+                    r = .031 + .004 * (f / .03)
+                ring.append(bm.verts.new(w + axis * (f * length - .022) + (side * math.cos(a) + up * math.sin(a)) * r))
+            rings.append(ring)
+        for p, q in zip(rings, rings[1:]):
+            for k in range(48):
+                bm.faces.new((p[k], p[(k + 1) % 48], q[(k + 1) % 48], q[k]))
+        arm = new("arm", bm, sleeve)
+        smooth(merge(name, [hand, arm] + extra), 60)
+
+
 def gun():
     clear()
     steel = material("steel", (.035, .037, .042), .9, .36)
@@ -217,86 +301,193 @@ def gun():
     top = [tube("m", (0, -.0165, -.012), (0, -.0165, .012), .0048, material("brass", (.72, .43, .13), 1, .28), n=20)]
     smooth(merge("Magazine", [mag, base] + top), 32)
 
-    # Hands: fingers as chains of joints, melted together and smoothed.
-    right = [  # chains of (x, y, z, radius)
-        [(.0225, -.040, .055, .017), (.0215, -.026, .012, .0118), (.0185, -.0215, -.018, .0100), (.0120, -.0165, -.0405, .0086), (.0000, -.0155, -.0460, .0078)],
-        [(.0230, -.050, .055, .016), (.0235, -.046, .008, .0118), (.0180, -.047, -.0205, .0104), (-.0020, -.048, -.0285, .0096), (-.0165, -.049, -.0195, .0088), (-.0205, -.050, -.002, .0080)],
-        [(.0230, -.066, .058, .016), (.0235, -.065, .013, .0116), (.0180, -.0665, -.0160, .0102), (-.0020, -.0675, -.0240, .0094), (-.0165, -.0685, -.0150, .0086), (-.0205, -.0695, .002, .0078)],
-        [(.0220, -.080, .062, .015), (.0225, -.0825, .020, .0104), (.0175, -.0850, -.0095, .0092), (-.0020, -.0860, -.0170, .0084), (-.0155, -.0870, -.0085, .0078), (-.0190, -.0875, .006, .0072)],
-        [(.0160, -.030, .066, .0185), (-.0060, -.010, .057, .0140), (-.0185, .0000, .032, .0112), (-.0205, .0035, .0050, .0098), (-.0200, .0040, -.0160, .0085)],
-        [(.0200, -.052, .066, .0235), (.0190, -.070, .078, .0260), (.0230, -.078, .105, .0290), (.0290, -.092, .150, .0300)],
-    ]
-    left = [
-        [(-.0330, -.052, .030, .0165), (-.0330, -.0450, -.012, .0120), (-.0170, -.0445, -.0450, .0108), (.0060, -.0440, -.0500, .0100), (.0270, -.0430, -.0370, .0092), (.0345, -.0410, -.0160, .0084)],
-        [(-.0330, -.064, .030, .0165), (-.0335, -.0640, -.008, .0118), (-.0170, -.0650, -.0400, .0106), (.0060, -.0650, -.0450, .0098), (.0270, -.0640, -.0320, .0090), (.0350, -.0620, -.0120, .0082)],
-        [(-.0330, -.078, .032, .0160), (-.0330, -.0820, -.002, .0112), (-.0170, -.0840, -.0320, .0100), (.0060, -.0845, -.0370, .0092), (.0260, -.0835, -.0250, .0086), (.0340, -.0815, -.0060, .0078)],
-        [(-.0320, -.038, .028, .0160), (-.0310, -.0270, -.014, .0114), (-.0200, -.0400, -.0560, .0100), (.0020, -.0420, -.0640, .0092), (.0200, -.0420, -.0520, .0086)],
-        [(-.0320, -.040, .040, .0180), (-.0290, -.0180, .018, .0140), (-.0275, -.0060, -.012, .0115), (-.0240, -.0010, -.0360, .0100), (-.0215, .0010, -.0540, .0086)],
-        [(-.0350, -.062, .040, .0235), (-.0420, -.072, .062, .0255), (-.0560, -.084, .098, .0285), (-.0800, -.104, .150, .0300)],
-    ]
-    glove = material("glove", (.050, .044, .038), 0, .66)
-    sleeve = material("sleeve", (.15, .16, .115), 0, .92)
-    for name, chains, elbow in (("RightHand", right, (.075, -.185, .42)), ("LeftHand", left, (-.225, -.215, .40))):
-        bm = bmesh.new()
-        for chain in chains:
-            for p, q in zip(chain, chain[1:]):
-                a, b = Vector(p[:3]), Vector(q[:3])
-                steps = max(2, int((b - a).length / .003))
-                for i in range(steps + 1):
-                    f = i / steps
-                    bmesh.ops.create_icosphere(bm, subdivisions=2, radius=p[3] + (q[3] - p[3]) * f, matrix=Matrix.Translation(a.lerp(b, f)))
-        hand = new(name, bm, glove)
-        for kind, value in (("REMESH", .0016), ("SMOOTH", 5)):
-            m = hand.modifiers.new(kind, kind)
-            if kind == "REMESH":
-                m.mode, m.voxel_size = "VOXEL", value
-            else:
-                m.factor, m.iterations = .5, value
-        apply(hand)
-        # Leather grain, by pushing vertices along their normals.
-        for v in hand.data.vertices:
-            c = v.co
-            grain = math.sin(c.x * 900 + 2 * math.sin(c.y * 400)) * math.sin(c.y * 800 + c.z * 300) * math.sin(c.z * 950)
-            v.co = c + v.normal * grain * .00015
-        d = hand.modifiers.new("d", "DECIMATE")
-        d.ratio = min(1.0, 9000 / max(1, len(hand.data.polygons) * 2))
-        apply(hand)
-        hand.data.materials.clear()
-        hand.data.materials.append(glove)
-        extra = []
-        pad = material("pad", (.020, .020, .021), 0, .5)
-        for chain in chains[1:4] if name == "RightHand" else chains[:3]:
-            a, b, c = (Vector(q[:3]) for q in chain[:3])
-            out = Vector((1 if name == "RightHand" else -1, .25, 0)).normalized()
-            for p, q, r in ((a, b, chain[1][3]), (b, c, chain[2][3])):
-                m = p.lerp(q, .72) + out * r * .86
-                plate_ = block("pad", m, (.0075, .0125, (q - p).length * .42), pad, (q - p).to_track_quat("Z", "Y").to_matrix().to_4x4())
-                extra.append(bevel(plate_, .0028, 3))
-        # Folded sleeve down to the elbow.
-        w = Vector(chains[-1][-1][:3])
-        axis = (Vector(elbow) - w).normalized()
-        side = axis.cross(Vector((0, 1, 0))).normalized()
-        up = side.cross(axis)
-        length = (Vector(elbow) - w).length
-        bm = bmesh.new()
-        rings = []
-        for i in range(90):
-            f = i / 89
-            ring = []
-            for k in range(48):
-                a = TAU * k / 48
-                fold = math.sin(f * 38 + 2.5 * math.sin(a + f * 9) + a) * (.5 + .5 * math.sin(a * 2 + f * 17)) + .5 * math.sin(f * 83 + 3 * math.sin(a * 2 + 1))
-                r = .036 + .022 * f + .0024 * fold
-                if f < .03:
-                    r = .031 + .004 * (f / .03)
-                ring.append(bm.verts.new(w + axis * (f * length - .022) + (side * math.cos(a) + up * math.sin(a)) * r))
-            rings.append(ring)
-        for p, q in zip(rings, rings[1:]):
-            for k in range(48):
-                bm.faces.new((p[k], p[(k + 1) % 48], q[(k + 1) % 48], q[k]))
-        arm = new("arm", bm, sleeve)
-        smooth(merge(name, [hand, arm] + extra), 60)
+    arms((("RightHand", RIGHT, (.075, -.185, .42), (1, .25, 0)), ("LeftHand", LEFT, (-.225, -.215, .40), (-1, .25, 0))))
     export("gun.glb")
+
+
+# ---- Rifles. Same origin and right hand as the pistol: the top of the grip. ----
+
+def grip_and_guard(mat):
+    """Pistol grip with a trigger guard, shaped so that the pistol's right hand fits."""
+    grip = plate("g", [(.030, .004), (.031, -.030), (.0385, -.058), (.0465, -.090), (.0445, -.0965), (.004, -.0985), (-.0035, -.093), (-.011, -.060), (-.016, -.030), (-.014, .004)], .0125, mat)
+    bevel(grip, .0055, 3, 40)
+    guard = plate("g", [(-.012, -.031), (-.062, -.0335), (-.070, -.028), (-.072, .004), (-.067, .004), (-.0655, -.025), (-.060, -.0285), (-.012, -.026)], .0055, mat)
+    return [grip, bevel(guard, .0012, 2)]
+
+
+def trigger(mat):
+    t = plate("Trigger", [(-.032, .002), (-.0335, -.010), (-.038, -.0215), (-.0405, -.0215), (-.0395, -.010), (-.041, .002)], .0032, mat)
+    smooth(bevel(t, .0012, 3), 40)
+
+
+def curved_magazine(path, half, depth, mat, ribs):
+    """Boxes swept along (z, y, angle) points, melted into one curved box."""
+    bm = bmesh.new()
+    rings = []
+    for z, y, a in path:
+        c, d = Vector((0, y, z)), Vector((0, math.sin(a), math.cos(a)))
+        rings.append([bm.verts.new(c + Vector((x, 0, 0)) + d * k) for x, k in ((-half, -depth), (half, -depth), (half, depth), (-half, depth))])
+    bm.faces.new(rings[0])
+    bm.faces.new(rings[-1])
+    for p, q in zip(rings, rings[1:]):
+        for k in range(4):
+            bm.faces.new((p[k], p[(k + 1) % 4], q[(k + 1) % 4], q[k]))
+    parts = [bevel(new("m", bm, mat), .0025, 2, 50)]
+    for x in ribs:
+        for p, q in zip(path, path[1:]):
+            a, b = Vector((0, p[1], p[0])), Vector((0, q[1], q[0]))
+            m, d = (a + b) / 2, Vector((0, math.sin(p[2]), math.cos(p[2])))
+            parts.append(block("m", m + d * x, (half * 2 + .0022, (b - a).length * 1.02, .0045), mat, Matrix.Rotation(-(p[2] + q[2]) / 2, 4, "X")))
+    return parts
+
+
+def support_hand(cy, z):
+    """Left hand under a handguard whose axis is at height cy, with the middle finger at z."""
+    chains = []
+    for i, (r, reach) in enumerate(((.0112, 1.0), (.0116, 1.08), (.0110, 1.04), (.0098, .92))):
+        points = []
+        for k, deg in enumerate((205, 250, 300, 345, 345 + 45 * reach)):
+            a = math.radians(deg)
+            points.append((.0405 * math.cos(a), cy + .0415 * math.sin(a), z - .030 + .0215 * i, r - .0006 * k))
+        chains.append(points)
+    chains.append([(-.026, cy - .040, z + .055, .018), (-.040, cy - .016, z + .025, .0135), (-.040, cy + .010, z - .004, .0115), (-.033, cy + .029, z - .024, .0095)])
+    chains.append([(-.028, cy - .036, z - .025, .0135), (-.026, cy - .044, z + .03, .0185), (-.034, cy - .056, z + .075, .0245), (-.052, cy - .078, z + .12, .0275), (-.078, cy - .105, z + .17, .0295)])
+    return ("LeftHand", chains, (-.225, -.235, .10), (-.8, -.6, 0))
+
+
+def m4():
+    """M4A1-S: short carbine with a long suppressor."""
+    clear()
+    steel = material("steel", (.040, .042, .046), .85, .42)
+    alloy = material("alloy", (.055, .057, .062), .5, .48)
+    polymer = material("polymer", (.022, .022, .024), 0, .6)
+    dot = material("dot", (.8, .85, .75), 0, .5)
+    bore = .060
+    lower = plate("b", [(.052, .010), (.058, .030), (.056, .046), (-.166, .046), (-.166, .018), (-.158, -.030), (-.092, -.034), (-.084, .002), (.030, .000)], .0135, alloy)
+    bevel(lower, .003, 3)
+    upper = plate("b", [(.058, .046), (.058, .074), (.050, .082), (-.168, .082), (-.172, .076), (-.172, .046)], .0150, alloy)
+    bevel(upper, .005, 3)
+    cut(upper, block("c", (.013, .062, -.070), (.014, .016, .062)))
+    body = [lower, upper] + grip_and_guard(polymer)
+    rail = [block("r", (0, .0845, -.057), (.0125, .006, .222), alloy)] + [block("r", (0, .0885, .048 - .0102 * i), (.0205, .0048, .0052), alloy) for i in range(22)]
+    body += rail
+    # Collapsible stock on its tube.
+    body.append(tube("s", (0, bore, .055), (0, bore, .235), .0142, steel, n=28))
+    body.append(tube("s", (0, bore, .056), (0, bore, .066), .0205, steel, n=28))
+    stock = plate("s", [(.128, .076), (.265, .080), (.272, .074), (.274, -.052), (.268, -.058), (.250, -.050), (.196, .022), (.132, .036)], .0150, polymer)
+    cut(stock, plate("c", [(.200, .036), (.250, .040), (.250, -.028)], .05, None))
+    body += [bevel(stock, .005, 3), bevel(block("s", (0, .012, .277), (.034, .134, .010), polymer), .003, 2)]
+    # Handguard, gas block, barrel and suppressor.
+    guard = lathe("h", [(0, 0), (.0285, 0), (.0305, .006), (.0290, .014), (.0270, .232), (.0285, .240), (.0250, .246), (0, .246)], polymer, 20)
+    guard.data.transform(Matrix.Translation((0, bore, -.172)) @ Matrix.Rotation(-math.pi / 2, 4, "X"))
+    slots = [block("c", (0, bore, -.205 - .024 * i), (.10, .006, .013), None, Matrix.Rotation(a, 4, "Z")) for i in range(8) for a in (math.pi / 4, -math.pi / 4)]
+    slots = merge("c", slots)
+    body.append(cut(guard, slots))
+    body.append(tube("h", (0, bore, -.166), (0, bore, -.415), .0215, steel, n=24))
+    body.append(tube("h", (0, bore, -.41), (0, bore, -.480), .0092, steel, n=24))
+    front = plate("f", [(-.424, .050), (-.428, .086), (-.438, .112), (-.446, .112), (-.450, .086), (-.462, .050)], .0085, steel)
+    body += [bevel(front, .002, 2), tube("f", (0, .106, -.4425), (0, .1215, -.4425), .0011, steel, n=10)]
+    body += [bevel(block("f", (s * .0075, .1165, -.442), (.0022, .018, .011), steel), .0008, 1) for s in (-1, 1)]
+    can = lathe("q", [(0, 0), (.0135, 0), (.0190, .006), (.0190, .030), (.0180, .032), (.0180, .036), (.0190, .038), (.0190, .172), (.0165, .178), (.0055, .178), (.0050, .150), (0, .150)], polymer, 36)
+    can.data.transform(Matrix.Translation((0, bore, -.472)) @ Matrix.Rotation(-math.pi / 2, 4, "X"))
+    body.append(can)
+    # Rear sight: a folding aperture.
+    ring = lathe("a", [(.0032, -.001), (.0070, -.001), (.0070, .001), (.0032, .001), (.0032, -.001)], steel, 24)
+    ring.data.transform(Matrix.Translation((0, .1180, .030)) @ Matrix.Rotation(math.pi / 2, 4, "X"))
+    body += [ring, bevel(block("a", (0, .0935, .030), (.024, .010, .022), steel), .002, 2)] + [bevel(block("a", (s * .0085, .106, .030), (.0035, .026, .006), steel), .001, 1) for s in (-1, 1)]
+    # Controls.
+    body += [bevel(block("l", (s * .0145, .020, .010), (.003, .006, .022), steel), .001, 1) for s in (-1, 1)] + [tube("l", (.012, .014, -.088), (.0165, .014, -.088), .005, steel, n=16)]
+    body += [bevel(block("l", (-.0148, .032, -.086), (.004, .026, .008), steel), .001, 1), tube("l", (.012, .060, -.018), (.024, .054, -.004), .0065, steel, n=16)]
+    smooth(merge("Body", body), 32)
+    bolt = [bevel(block("b", (.0095, .062, -.070), (.008, .0145, .070), steel), .002, 2), bevel(block("b", (0, .0775, .066), (.030, .006, .012), steel), .0015, 2)]
+    smooth(merge("Slide", bolt), 35)
+    trigger(steel)
+    mag = curved_magazine([(-.125, -.010, 0), (-.126, -.075, .03), (-.133, -.125, .14), (-.145, -.168, .24)], .0108, .0300, alloy, (-.012, .010))
+    mag.append(bevel(block("m", (0, -.171, -.146), (.0245, .008, .067), polymer, Matrix.Rotation(-.24, 4, "X")), .002, 2))
+    smooth(merge("Magazine", mag), 35)
+    arms((("RightHand", RIGHT, (.075, -.185, .42), (1, .25, 0)), support_hand(bore, -.300)))
+    export("m4.glb")
+
+
+def ak():
+    """AK-47: stamped receiver, wooden furniture, curved magazine."""
+    clear()
+    steel = material("steel", (.036, .036, .038), .85, .38)
+    wood = material("wood", (.30, .105, .030), 0, .42)
+    dark = material("polymer", (.030, .022, .018), 0, .5)
+    bore = .056
+    receiver = plate("b", [(.066, .006), (.070, .030), (.066, .050), (-.170, .050), (-.170, .004), (-.150, .000), (.030, .000)], .0145, steel)
+    bevel(receiver, .0022, 2)
+    cover = lathe("b", [(0, 0), (.0150, 0), (.0160, .004), (.0160, .196), (.0145, .200), (0, .200)], steel, 28)
+    cover.data.transform(Matrix.Translation((0, .060, .056)) @ Matrix.Rotation(-math.pi / 2, 4, "X"))
+    cut(cover, block("c", (.014, .0615, -.052), (.014, .012, .080)))
+    body = [receiver, cover] + [bevel(block("b", (0, .0755, .040 - .022 * i), (.0215, .003, .006), steel), .001, 1) for i in range(8)]
+    body += grip_and_guard(dark)
+    body += [tube("b", (s * .0135, y, z), (s * .0157, y, z), .0026, steel, n=12) for s in (-1, 1) for y, z in ((.012, .045), (.030, .050), (.010, -.082), (.012, -.155), (.036, -.158))]
+    lever = plate("l", [(.012, .020), (.006, .028), (-.040, .040), (-.100, .046), (-.100, .041), (-.040, .032), (.000, .016)], .0010, steel, .0158)
+    body.append(lever)
+    stock = plate("s", [(.060, .006), (.060, .048), (.110, .044), (.292, .022), (.300, .014), (.304, -.086), (.297, -.094), (.200, -.056), (.105, -.008)], .0165, wood)
+    body += [bevel(stock, .009, 4), bevel(block("s", (0, -.036, .3035), (.031, .112, .006), steel, Matrix.Rotation(-.04, 4, "X")), .002, 2)]
+    low = plate("h", [(-.168, .044), (-.168, .012), (-.200, .006), (-.300, .010), (-.352, .024), (-.356, .046)], .0215, wood)
+    bevel(low, .010, 4)
+    high = lathe("h", [(0, 0), (.0150, 0), (.0190, .008), (.0185, .080), (.0190, .126), (.0145, .134), (0, .134)], wood, 28)
+    high.data.transform(Matrix.Translation((0, .0785, -.206)) @ Matrix.Rotation(-math.pi / 2, 4, "X"))
+    body += [low, high]
+    body += [tube("h", (0, .0785, -.336), (0, .0785, -.420), .0092, steel, n=20), tube("h", (0, bore, -.17), (0, bore, -.590), .0085, steel, n=24)]
+    body += [bevel(block("h", (0, .040, -.361), (.040, .040, .012), steel), .003, 2), bevel(plate("h", [(-.405, .044), (-.405, .090), (-.425, .092), (-.452, .066), (-.452, .044)], .0105, steel), .003, 2)]
+    body.append(tube("h", (0, .034, -.35), (0, .034, -.575), .0028, steel, n=10))  # cleaning rod
+    rear = plate("a", [(-.170, .050), (-.170, .088), (-.180, .094), (-.206, .090), (-.208, .050)], .0125, steel)
+    body += [bevel(rear, .003, 2)] + [block("a", (s * .0058, .1000, -.170), (.0070, .0095, .005), steel) for s in (-1, 1)] + [block("a", (0, .0935, -.186), (.0150, .0045, .038), steel, Matrix.Rotation(.05, 4, "X"))]
+    post = plate("a", [(-.530, .044), (-.534, .088), (-.542, .092), (-.554, .092), (-.560, .044)], .0085, steel)
+    body += [bevel(post, .002, 2), tube("a", (0, .088, -.548), (0, .1020, -.548), .0012, steel, n=10)]
+    ears = lathe("a", [(.0098, -.005), (.0116, -.005), (.0116, .005), (.0098, .005), (.0098, -.005)], steel, 28)
+    ears.data.transform(Matrix.Translation((0, .1000, -.548)) @ Matrix.Rotation(math.pi / 2, 4, "X"))
+    cut(ears, block("c", (0, .1130, -.548), (.012, .012, .03)))
+    body.append(ears)
+    brake = tube("q", (0, bore, -.585), (0, bore, -.622), .0115, steel, n=28)
+    cut(brake, block("c", (.008, bore + .012, -.622), (.05, .03, .022), None, Matrix.Rotation(.6, 4, "X")), tube("c", (0, bore, -.64), (0, bore, -.60), .0050))
+    body.append(brake)
+    smooth(merge("Body", body), 32)
+    bolt = [bevel(block("b", (.0100, .0615, -.052), (.009, .0105, .084), steel), .002, 2), tube("b", (.012, .0615, -.080), (.036, .0640, -.080), .0036, steel, n=14), new("b", _ball(Vector((.037, .0640, -.080)), .0050), steel)]
+    smooth(merge("Slide", bolt), 40)
+    trigger(steel)
+    path = [(-.118 - .30 * (1 - math.cos(a)), .004 - .30 * math.sin(a), a * .95) for a in [.74 * k / 9 for k in range(10)]]
+    mag = curved_magazine(path, .0125, .0300, steel, (-.016, .0, .016))
+    smooth(merge("Magazine", mag), 35)
+    arms((("RightHand", RIGHT, (.075, -.185, .42), (1, .25, 0)), support_hand(.036, -.265)))
+    export("ak.glb")
+
+
+def crate():
+    """The first team's supply crate, with a page on top."""
+    clear()
+    random.seed(2)
+    wood = material("wood", (.23, .15, .075), 0, .85)
+    steel = material("steel", (.10, .10, .095), .8, .5)
+    paper = material("paper", (.74, .67, .50), 0, .95)
+    parts = []
+    for side in (-1, 1):
+        for i in range(3):
+            y = .055 + .105 * i
+            parts.append(block("w", (0, y, side * .20), (.74, .098, .020), wood))
+            parts.append(block("w", (side * .36, y, 0), (.020, .098, .38), wood))
+        parts += [block("w", (x, .16, side * .218), (.055, .315, .018), wood) for x in (-.26, .26)]
+        parts.append(block("w", (side * .382, .20, 0), (.026, .030, .20), wood))
+    parts += [block("w", (0, .330, -.165 + .110 * i), (.80, .022, .104), wood, Matrix.Rotation(random.uniform(-.012, .012), 4, "Y")) for i in range(4)]
+    parts.append(block("w", (0, .012, 0), (.72, .02, .38), wood))
+    parts = [bevel(p, .004, 2) for p in parts]
+    parts += [bevel(block("w", (x, .285, .222), (.05, .075, .012), steel), .003, 2) for x in (-.14, .14)]
+    smooth(merge("Crate", parts), 40)
+    bm = bmesh.new()
+    n = 10
+    grid = [[bm.verts.new(((i / n - .5) * .21, .3425 + .010 * (abs(i / n - .5) * 2) ** 3 + .004 * math.sin(j * .9 + i * .3) ** 2, (j / n - .5) * .297)) for j in range(n + 1)] for i in range(n + 1)]
+    for i in range(n):
+        for j in range(n):
+            bm.faces.new((grid[i][j], grid[i][j + 1], grid[i + 1][j + 1], grid[i + 1][j]))
+    page = new("Page", bm, paper)
+    page.data.transform(Matrix.Rotation(.3, 4, "Y"))
+    smooth(page, 60)
+    export("crate.glb")
 
 
 # ---- Fracture: cells around random points, closed with rough inner faces. ----
@@ -706,6 +897,10 @@ def sounds():
     sweep = np.sin(TAU * np.cumsum(45 + 130 * np.exp(-t(s) / .025)) / RATE)
     shot = 3.0 * band(hiss(s), 900, 9000) * fade(s, .007) + 2.2 * band(hiss(s), 180, 2200) * fade(s, .035) + 1.6 * sweep * fade(s, .07) + .5 * band(hiss(s), 60, 600) * fade(s, .12)
     save("shot", shot, .55, .95)
+    heavy = 3.2 * band(hiss(s), 700, 7000) * fade(s, .009) + 2.6 * band(hiss(s), 130, 1700) * fade(s, .045) + 2.2 * sweep * fade(s, .085) + .6 * band(hiss(s), 50, 500) * fade(s, .14)
+    save("shot_ak", heavy, .6, .97)
+    muted = 1.6 * band(hiss(s), 500, 3600) * fade(s, .010) + .9 * band(hiss(s), 150, 900) * fade(s, .028) + .25 * modes(s, [1450, 2300, 3900], .012)
+    save("shot_m4", muted, .22, .55)
     click = lambda f, tau, v=1.0: v * (modes(.12, [f, f * 1.47, f * 2.13, f * 3.3], tau) + .8 * hiss(.12) * fade(.12, .0025))
     save("empty", click(2300, .006), .1, .35)
     save("mag_out", place(.35, [(0, click(1500, .010)), (.05, .35 * band(hiss(.2), 900, 5000) * fade(.2, .06))]), .15, .45)
@@ -733,6 +928,7 @@ def sounds():
     ramp = np.linspace(0, 1, seam)
     drag[:seam] = drag[:seam] * ramp + drag[-seam:] * (1 - ramp)
     save("drag", drag[:-seam], 0, .8)
+    save("page", place(.5, [(.02 * i, .3 * rng.uniform(.2, 1) * band(hiss(.06), 1800, 9000) * fade(.06, .012)) for i in range(20)]), .1, .4)
     save("pad", band(hiss(.7), 200, 2600) * np.sin(np.pi * t(.7) / .7) ** 2, .3, .5)
     beat = np.sin(TAU * 52 * t(.25)) * fade(.25, .06)
     save("hurt", place(.9, [(0, 1.5 * band(hiss(.3), 70, 900) * fade(.3, .05)), (0, 2 * beat), (.32, 1.4 * beat), (.55, .8 * beat)]), .2, .9)
@@ -741,6 +937,6 @@ def sounds():
 
 if __name__ == "__main__":
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    for job in (gun, statue, props, partner, textures, sounds):
+    for job in (gun, m4, ak, crate, statue, props, partner, textures, sounds):
         if not args or job.__name__ in args:
             job()
