@@ -20,6 +20,8 @@ layout(set = 1, binding = 5) uniform sampler2D geometry_tex;     // written by p
 
 layout(set = 1, binding = 6) uniform sampler2D reflection_tex;   // nearest, trace resolution
 
+layout(set = 1, binding = 7) uniform sampler2D albedo_tex;       // unlit render of the same view, sRGB
+
 bool reading_reflection = false;
 vec4 Fumen_GIAt(vec2 uv) { return reading_reflection ? textureLod(reflection_tex, uv, 0.0) : textureLod(gi_tex, uv, 0.0); }
 
@@ -41,21 +43,29 @@ void main()
     vec4 c = imageLoad(color_img, id);
     if (!Fumen_IsSky(uv))
     {
-        float metallic = 0.0;
-        vec3 albedo = Fumen_GuessAlbedo(c.rgb);
-        if (frame.misc.z > 0.5)
+        vec3 pos = Fumen_Position(uv);
+        vec3 n = Fumen_Normal(uv);
+        vec3 diffuse = Fumen_GuessAlbedo(c.rgb);
+        vec3 f0 = vec3(0.04);
+        bool exact = frame.misc.w > 0.5;
+        if (exact)
         {
-            vec3 pos = Fumen_Position(uv);
-            int instance = Fumen_SurfaceInstance(pos, Fumen_Normal(uv));
-            if (instance >= 0)
-            {
-                albedo = instances[instance * 5 + 3].rgb;
-                // Coarse voxels mix neighboring objects, and a wall mistaken for metal turns black.
-                if (Fumen_CascadeAt(pos, 1.0) == 0) metallic = mod(instances[instance * 5 + 4].w, 2.0);
-            }
+            vec3 s = textureLod(albedo_tex, uv, 0.0).rgb;
+            diffuse = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
+        }
+        int instance = frame.misc.z > 0.5 ? Fumen_SurfaceInstance(pos, n) : -1;
+        if (instance >= 0)
+        {
+            vec3 albedo = instances[instance * 5 + 3].rgb;
+            float metallic = mod(instances[instance * 5 + 4].w, 2.0);
+            // A voxel can hold a neighboring object instead. Metal has no diffuse color, so a pixel that has
+            // one is not metal. Without exact colors only trust voxels too small to mix objects up often.
+            if (exact ? max(max(diffuse.r, diffuse.g), diffuse.b) > 1.03 - metallic : Fumen_CascadeAt(pos, 1.0) != 0) metallic = 0.0;
+            if (!exact) diffuse = albedo * (1.0 - metallic);
+            f0 = mix(f0, albedo, metallic);
         }
         vec4 gi = Fumen_Upsample(uv, frame.texel.zw, frame.texel.xy);
-        c.rgb = Fumen_CompositeWithAlbedo(c.rgb, albedo * (1.0 - metallic), gi, frame.params.x, frame.params.y);
+        c.rgb = Fumen_CompositeWithAlbedo(c.rgb, diffuse, gi, frame.params.x, frame.params.y);
         if (frame.params2.w > 0.0)
         {
             float roughness = Fumen_Roughness(uv);
@@ -66,8 +76,8 @@ void main()
                 reading_reflection = true;
                 reflection = mix(reflection, Fumen_Upsample(uv, frame.texel.zw, frame.texel.xy).rgb, share);
             }
-            float nov = clamp(dot(Fumen_Normal(uv), normalize(frame.inv_view[3].xyz - Fumen_Position(uv))), 0.0, 1.0);
-            c.rgb += reflection * Fumen_SpecularWeight(mix(vec3(0.04), albedo, metallic), roughness, nov) * frame.params.x;
+            float nov = clamp(dot(n, normalize(frame.inv_view[3].xyz - pos)), 0.0, 1.0);
+            c.rgb += reflection * Fumen_SpecularWeight(f0, roughness, nov) * frame.params.x;
         }
         imageStore(color_img, id, c);
     }

@@ -188,6 +188,10 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 	var vp := projection * view
 	var frame := Engine.get_frames_drawn() % 1024
 	var f := PackedFloat32Array()
+	# Other views, such as the editor's, have no color pass of their own.
+	var albedo := RID()
+	if FumenGeometry.albedo_texture.is_valid() and FumenGeometry.albedo_view.is_equal_approx(cam):
+		albedo = RenderingServer.texture_get_rd_texture(FumenGeometry.albedo_texture)
 	for m: Projection in [vp, vp.inverse(), view, Projection(cam), _prev_vp if history_valid else vp]:
 		for c: Vector4 in [m.x, m.y, m.z, m.w]:
 			f.append_array(PackedFloat32Array([c.x, c.y, c.z, c.w]))
@@ -196,7 +200,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 		Vector4(rays_per_pixel, steps, temporal_blend, reflection_max_roughness if reflections else 0.0),
 		Vector4(1.0 / tsize.x, 1.0 / tsize.y, tsize.x, tsize.y),
 		Vector4(1.0 / size.x, 1.0 / size.y, size.x, size.y),
-		Vector4(frame, 1.0 if history_valid else 0.0, 1.0 if world else 0.0, 0.0),
+		Vector4(frame, 1.0 if history_valid else 0.0, 1.0 if world else 0.0, 1.0 if albedo.is_valid() else 0.0),
 		Vector4(n, surface_updates, bounce_rays, FumenGeometry.light_count),
 		FumenGeometry.sun_dir,
 		FumenGeometry.sun_color,
@@ -258,7 +262,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 		for i in 2:
 			var push := PackedFloat32Array([1.5 * (1 << i), 1, 0, 0, 0, 0, 0, 0])
 			_dispatch("denoise", gbuffer + [_tex(2, _point, (rb if _ping else ra) if i == 0 else smooth), _img(3, smooth if i == 0 else reflection), _tex(4, _point, geometry)], groups, [], push.to_byte_array())
-	_dispatch("composite", gbuffer + [_tex(2, _point, gi), _img(3, color), _img(4, lit), _tex(5, _point, geometry), _tex(6, _point, reflection)],
+	_dispatch("composite", gbuffer + [_tex(2, _point, gi), _img(3, color), _img(4, lit), _tex(5, _point, geometry), _tex(6, _point, reflection), _tex(7, _linear, albedo if albedo.is_valid() else trace)],
 			Vector3i((size.x + 7) / 8, (size.y + 7) / 8, 1), scene_set)
 
 

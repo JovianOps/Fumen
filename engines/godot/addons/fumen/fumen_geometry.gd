@@ -24,12 +24,24 @@ static var chunks := RID()
 static var instances := RID()
 static var lights := RID()
 static var chunk_count := 0
+static var albedo_texture: RID # viewport texture of the color pass; invalid when off
+static var albedo_view := Transform3D() # camera it was drawn with
 static var light_count := 0
 static var version := 0 ## Bumped whenever voxels are out of date.
 static var sun_dir := Vector4(0, 1, 0, 0)
 static var sun_color := Vector4.ZERO
 static var ambient := Vector4.ZERO
 static var sky: Array[Vector4] = [Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO]
+
+
+## Draws the scene's base colors once more without lighting, so textures stay sharp under bounce light.
+## Off, bounce light uses one average color per object, which is cheaper but flattens textures in shadow.
+@export var albedo_pass := true
+## Resolution of that pass relative to the view. Costs about four times as much at 1.0 as at 0.5.
+@export_range(0.25, 1.0) var albedo_scale := 0.5
+
+var _albedo_viewport: SubViewport
+var _albedo_camera: Camera3D
 
 
 class Entry:
@@ -74,9 +86,12 @@ func _enter_tree() -> void:
 	get_tree().node_added.connect(_on_node_added)
 	get_tree().node_removed.connect(_on_node_removed)
 	_gather()
+	RenderingServer.frame_pre_draw.connect(_update_albedo_pass)
 
 
 func _exit_tree() -> void:
+	RenderingServer.frame_pre_draw.disconnect(_update_albedo_pass)
+	_free_albedo_pass()
 	get_tree().node_added.disconnect(_on_node_added)
 	get_tree().node_removed.disconnect(_on_node_removed)
 	_clear()
@@ -345,6 +360,38 @@ func _upload_changes() -> void:
 	_dirty_to = 0
 
 
+func _update_albedo_pass() -> void:
+	var camera := get_viewport().get_camera_3d()
+	if not albedo_pass or camera == null or Engine.is_editor_hint():
+		_free_albedo_pass()
+		return
+	if _albedo_viewport == null:
+		_albedo_viewport = SubViewport.new()
+		_albedo_viewport.debug_draw = Viewport.DEBUG_DRAW_UNSHADED
+		_albedo_viewport.positional_shadow_atlas_size = 0
+		_albedo_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		_albedo_camera = Camera3D.new()
+		_albedo_camera.environment = Environment.new() # black background, no tonemapping
+		_albedo_camera.environment.background_mode = Environment.BG_COLOR
+		_albedo_camera.environment.background_color = Color.BLACK
+		_albedo_camera.compositor = Compositor.new() # keeps Fumen itself out of this view
+		_albedo_viewport.add_child(_albedo_camera)
+		add_child(_albedo_viewport, false, Node.INTERNAL_MODE_BACK)
+		_albedo_camera.make_current()
+	var size: Vector2i = get_viewport().size
+	_albedo_viewport.size = (Vector2i(size * albedo_scale)).max(Vector2i(2, 2))
+	for property: StringName in [&"projection", &"fov", &"size", &"near", &"far", &"keep_aspect", &"h_offset", &"v_offset", &"frustum_offset", &"cull_mask", &"global_transform"]:
+		_albedo_camera.set(property, camera.get(property))
+	RenderingServer.call_on_render_thread(_set_albedo.bind(_albedo_viewport.get_texture().get_rid(), camera.get_camera_transform()))
+
+
+func _free_albedo_pass() -> void:
+	if _albedo_viewport:
+		_albedo_viewport.free()
+		_albedo_viewport = null
+		RenderingServer.call_on_render_thread(_set_albedo.bind(RID(), Transform3D()))
+
+
 func _upload_lighting() -> void:
 	var dir := Vector4(0, 1, 0, 0)
 	var col := Vector4.ZERO
@@ -448,6 +495,11 @@ static func _project_sky(image: Image) -> Array[Vector4]:
 
 
 # ---- Render thread ----
+
+static func _set_albedo(texture: RID, view: Transform3D) -> void:
+	albedo_texture = texture
+	albedo_view = view
+
 
 static func _upload_structure(new_verts: PackedVector3Array, vert_from: int, vert_total: int, new_idx: PackedInt32Array,
 		idx_from: int, idx_total: int, chunk_data: PackedInt32Array, data: PackedFloat32Array) -> void:

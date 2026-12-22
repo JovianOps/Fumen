@@ -13,7 +13,7 @@ layout(set = 0, binding = 0, std140) uniform FumenFrame
     vec4 params2;           // x rays, y steps, z temporalBlend, w roughest traced reflection, 0 = off
     vec4 texel;             // xy 1/traceSize, zw traceSize
     vec4 screen;            // xy 1/screenSize, zw screenSize
-    vec4 misc;              // x frame, y historyValid, z surface cache on, w unused
+    vec4 misc;              // x frame, y historyValid, z surface cache on, w exact albedo on
     vec4 scene;             // x voxels per axis, y faces relit per cascade per frame, z bounce rays, w local lights
     vec4 sun_dir;           // xyz toward the light
     vec4 sun_color;         // rgb: diffuse radiance = albedo * sun_color * N.L
