@@ -1,6 +1,6 @@
 """Models, textures and sounds for the palace shooter. The results are in demo/godot/game, so only run this to change them.
 
-Usage: blender -b --factory-startup -P demo/make_game_assets.py -- [gun] [statue] [props] [textures] [sounds]
+Usage: blender -b --factory-startup -P demo/make_game_assets.py -- [gun] [statue] [props] [partner] [textures] [sounds]
 """
 import math
 import random
@@ -235,7 +235,7 @@ def gun():
         [(-.0350, -.062, .040, .0235), (-.0420, -.072, .062, .0255), (-.0560, -.084, .098, .0285), (-.0800, -.104, .150, .0300)],
     ]
     glove = material("glove", (.050, .044, .038), 0, .66)
-    sleeve = material("sleeve", (.075, .09, .07), 0, .92)
+    sleeve = material("sleeve", (.15, .16, .115), 0, .92)
     for name, chains, elbow in (("RightHand", right, (.075, -.185, .42)), ("LeftHand", left, (-.225, -.215, .40))):
         bm = bmesh.new()
         for chain in chains:
@@ -463,6 +463,120 @@ def props():
     export("props.glb")
 
 
+# ---- The partner: a soldier in a gas mask, as stiff parts around their joints. Arms and gun come from gun.glb. ----
+
+def melt(name, chains, mat, faces, voxel=.007, relax=4, folds=None):
+    """Joins chains of (x, y, z, radius) into one smooth body. folds(co) pushes the surface in or out."""
+    bm = bmesh.new()
+    for chain in chains:
+        for p, q in zip(chain, chain[1:]):
+            a, b = Vector(p[:3]), Vector(q[:3])
+            steps = max(2, int((b - a).length / (min(p[3], q[3]) * .3)))
+            for i in range(steps + 1):
+                f = i / steps
+                bmesh.ops.create_icosphere(bm, subdivisions=2, radius=p[3] + (q[3] - p[3]) * f, matrix=Matrix.Translation(a.lerp(b, f)))
+    o = new(name, bm, mat)
+    m = o.modifiers.new("r", "REMESH")
+    m.mode, m.voxel_size = "VOXEL", voxel
+    m = o.modifiers.new("s", "SMOOTH")
+    m.factor, m.iterations = .5, relax
+    apply(o)
+    if folds:
+        for v, n in [(v, v.normal.copy()) for v in o.data.vertices]:
+            v.co += n * folds(v.co)
+    m = o.modifiers.new("d", "DECIMATE")
+    m.ratio = min(1.0, faces / max(1, len(o.data.polygons) * 2))
+    apply(o)
+    o.data.materials.clear()
+    o.data.materials.append(mat)
+    return o
+
+
+def partner():
+    clear()
+    sin = math.sin
+    cloth = material("sleeve", (.15, .16, .115), 0, .92)
+    vest = material("vest", (.085, .080, .055), 0, .85)
+    leather = material("leather", (.075, .045, .026), 0, .5)
+    rubber = material("rubber", (.022, .022, .023), 0, .45)
+    steel = material("helmet", (.12, .13, .09), .2, .55)
+    lens = material("lens", (.015, .020, .022), .3, .06)
+    wrinkle = lambda f, amount: lambda c: amount * (sin(c.y * f + 2.4 * sin(c.x * 21 + c.z * 13) + 1.5 * sin(c.y * 17)) + .5 * sin(c.y * f * 1.9 + 3 * sin(c.z * 27 - c.x * 19)))
+
+    def pouch(x, y, z, w, h, d, yaw=0.0, mat=vest):
+        turn = Matrix.Rotation(yaw, 4, "Y")
+        body = bevel(block("p", (x, y, z), (w, h, d), mat, turn), .008, 3)
+        flap = bevel(block("p", Vector((x, y + h * .36, z)) + turn @ Vector((0, 0, -.004)), (w * 1.05, h * .34, d * 1.08), mat, turn), .006, 2)
+        return [body, flap]
+
+    # Torso, from the waist joint (0, 0, 0) up to the neck at y = .50.
+    torso = [melt("Torso", [[(0, -.03, .0, .125), (0, .14, .0, .128), (0, .30, .0, .135)], [(-.05, -.02, 0, .115), (-.075, .20, 0, .120), (-.09, .33, .005, .115)],
+                            [(.05, -.02, 0, .115), (.075, .20, 0, .120), (.09, .33, .005, .115)], [(-.17, .395, .01, .072), (0, .43, .015, .085), (.17, .395, .01, .072)],
+                            [(0, .42, .01, .075), (0, .50, 0, .064)]], cloth, 5000, folds=wrinkle(62, .0035))]
+    torso.append(melt("v", [[(-.07, .05, -.012, .118), (-.075, .30, -.012, .118)], [(.07, .05, -.012, .118), (.075, .30, -.012, .118)], [(0, .05, -.02, .122), (0, .30, -.018, .128)],
+                            [(-.115, .30, 0, .075), (-.115, .40, .012, .066)], [(.115, .30, 0, .075), (.115, .40, .012, .066)], [(-.06, .06, .03, .118), (-.06, .32, .03, .118)],
+                            [(.06, .06, .03, .118), (.06, .32, .03, .118)]], vest, 3500, relax=2))
+    for x, yaw in ((-.115, .35), (-.038, .08), (.038, -.08), (.115, -.35)):
+        torso += pouch(x, .10, -.150 + abs(x) * .28, .068, .125, .042, yaw)
+    torso += pouch(.08, .29, -.140, .085, .06, .028, -.15) + pouch(-.105, .30, -.130, .05, .10, .035, .3, leather)
+    torso.append(tube("t", (-.105, .35, -.130), (-.118, .46, -.105), .003, rubber, n=8))  # radio aerial
+    pack = melt("b", [[(-.10, .10, .185, .075), (-.10, .36, .175, .070)], [(.10, .10, .185, .075), (.10, .36, .175, .070)], [(-.10, .10, .185, .075), (.10, .10, .185, .075)],
+                      [(-.10, .36, .175, .070), (.10, .36, .175, .070)], [(-.05, .15, .20, .08), (.05, .32, .20, .08)]], cloth, 2200, folds=wrinkle(45, .003))
+    roll = tube("b", (-.19, .455, .165), (.19, .455, .165), .058, vest, n=28)
+    torso += [pack, bevel(roll, .012, 3)] + [bevel(block("b", (x, .455, .165), (.022, .124, .124), leather), .012, 2) for x in (-.11, .11)]
+    torso += [bevel(block("b", (x, .24, .262), (.022, .27, .012), leather), .004, 2) for x in (-.07, .07)]
+    torso.append(melt("c", [[(.075 * math.cos(a), .487 + .008 * sin(a), .075 * sin(a) * .9 + .005, .024) for a in [TAU * k / 16 for k in range(17)]]], cloth, 900, folds=wrinkle(90, .002)))
+    smooth(merge("Torso", torso), 50)
+
+    # Hips around the same waist joint, with the skirt of the jacket.
+    hips = [melt("Hips", [[(-.045, .02, 0, .118), (-.07, -.10, .005, .118)], [(.045, .02, 0, .118), (.07, -.10, .005, .118)], [(-.08, -.10, .01, .108), (-.10, -.20, .01, .098)],
+                          [(.08, -.10, .01, .108), (.10, -.20, .01, .098)]], cloth, 2600, folds=wrinkle(48, .004))]
+    ring = [(.158 * math.cos(a), -.012, .128 * sin(a), .017) for a in [TAU * k / 24 for k in range(25)]]
+    hips += [melt("belt", [ring, [(x, y - .02, z, r) for x, y, z, r in ring]], leather, 1100, relax=1), bevel(block("b", (0, -.022, -.146), (.055, .045, .012), steel), .004, 2)]
+    hips += pouch(-.165, -.08, .03, .045, .12, .10) + pouch(.10, -.07, .135, .10, .11, .055, -.4)
+    hips.append(bevel(block("h", (.178, -.12, -.005), (.036, .17, .06), leather, Matrix.Rotation(.12, 4, "X")), .010, 3))  # holster
+    smooth(merge("Hips", hips), 50)
+
+    # Limbs hang down from their upper joint.
+    smooth(melt("Thigh", [[(0, 0, .0, .092), (0, -.20, .0, .080), (0, -.43, -.004, .066)]], cloth, 1800, folds=lambda c: wrinkle(55, .0038)(c) * (.6 - c.y * 1.6)), 60)
+    knee = [melt("Shin", [[(0, 0, -.004, .066), (0, -.10, .014, .068), (0, -.24, .008, .055)]], cloth, 1300, folds=wrinkle(70, .0045))]
+    knee.append(melt("p", [[(0, .035, -.045, .036), (0, -.035, -.045, .036)], [(-.022, 0, -.042, .036), (.022, 0, -.042, .036)]], rubber, 700, relax=2))
+    boot = [melt("b", [[(0, -.20, .010, .054), (0, -.36, .008, .046)], [(0, -.36, .008, .046), (0, -.425, .028, .042)], [(0, -.40, -.005, .044), (0, -.428, -.075, .038), (0, -.440, -.135, .032)]],
+                 leather, 1700, voxel=.006, relax=3)]
+    outline = [(.034 * math.cos(a) * (1 + .18 * sin(a)), -.045 + .118 * sin(a)) for a in [TAU * k / 28 for k in range(28)]]
+    bm = bmesh.new()
+    low, high = [bm.verts.new((x * 1.18, -.488, z)) for x, z in outline], [bm.verts.new((x * 1.18, -.455, z)) for x, z in outline]
+    bm.faces.new(low)
+    bm.faces.new(high)
+    for k in range(28):
+        bm.faces.new((low[k], low[(k + 1) % 28], high[(k + 1) % 28], high[k]))
+    boot.append(bevel(new("sole", bm, rubber), .005, 2))
+    boot += [tube("lace", (-.026, y, z), (.026, y - .006, z), .0035, rubber, n=6) for y, z in [(-.24 - .026 * i, -.040 - .0012 * i) for i in range(6)]]
+    smooth(merge("Shin", knee + boot), 55)
+    smooth(melt("UpperArm", [[(0, 0, 0, .066), (0, -.12, 0, .058), (0, -.27, 0, .050), (0, -.30, 0, .048)]], cloth, 1500, folds=wrinkle(68, .0036)), 60)
+
+    # Head around the neck joint: hood, gas mask and helmet.
+    head = [melt("Head", [[(0, -.03, 0, .066), (0, .06, .005, .072)], [(0, .12, .012, .094), (0, .165, .012, .098)], [(0, .08, -.015, .076), (0, .13, -.012, .088)]], cloth, 1800, relax=5, folds=wrinkle(80, .0015))]
+    mask = [melt("m", [[(0, .150, -.030, .076), (0, .105, -.045, .064), (0, .068, -.055, .050)], [(-.036, .135, -.062, .036), (.036, .135, -.062, .036)], [(0, .082, -.088, .034), (0, .070, -.108, .030)]],
+                 rubber, 2200, voxel=.005, relax=4)]
+    for s in (-1, 1):
+        a, d = Vector((s * .036, .137, -.092)), Vector((s * .28, .02, -1)).normalized()
+        mask += [bevel(tube("e", a - d * .012, a + d * .008, .0285, steel, n=36), .003, 2), smooth(bevel(tube("e", a, a + d * .0095, .0235, lens, n=36), .002, 2))]
+        mask += [bevel(block("s", (s * .086, y, -.018), (.006, .014, .11), leather, Matrix.Rotation(s * -.22, 4, "Y")), .002, 1) for y in (.085, .135)]
+    a, d = Vector((0, .062, -.125)), Vector((0, -.35, -1)).normalized()
+    mask += [bevel(tube("f", a, a + d * .055, .041, steel, n=40), .005, 3), bevel(tube("f", a - d * .022, a + d * .004, .026, rubber, n=32), .003, 2)]
+    mask += [tube("f", a + d * (.012 + .012 * i), a + d * (.0165 + .012 * i), .0425, steel, n=40) for i in range(3)]
+    dome = lathe("Helmet", [(0, .152), (.050, .147), (.088, .128), (.112, .095), (.122, .055), (.126, .018), (.142, -.008), (.147, -.016), (.144, -.019), (.136, -.012), (.119, .012), (.112, .05), (0, .13)], steel, 48)
+    for v in dome.data.vertices:
+        v.co = Vector((v.co.x * .93, v.co.y + .155 + .10 * v.co.z * (.3 if v.co.z > 0 else -.12), v.co.z * 1.10 + .008))
+    band = lathe("Band", [(.1235, .030), (.128, .030), (.130, .046), (.1255, .046)], leather, 48)
+    for v in band.data.vertices:
+        v.co = Vector((v.co.x * .93, v.co.y + .155 + .10 * v.co.z * (.3 if v.co.z > 0 else -.12), v.co.z * 1.10 + .008))
+    straps = [tube("s", (s * .108, .15, -.005), (s * .060, .035, -.045), .005, leather, n=8) for s in (-1, 1)]
+    smooth(merge("Head", head + mask + [dome, band] + straps), 45)
+    export("partner.glb")
+
+
 def _ball(center, r):
     bm = bmesh.new()
     bmesh.ops.create_icosphere(bm, subdivisions=2, radius=r, matrix=Matrix.Translation(center))
@@ -627,6 +741,6 @@ def sounds():
 
 if __name__ == "__main__":
     args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-    for job in (gun, statue, props, textures, sounds):
+    for job in (gun, statue, props, partner, textures, sounds):
         if not args or job.__name__ in args:
             job()

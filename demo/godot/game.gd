@@ -1,9 +1,10 @@
 extends "res://stage.gd"
 ## Palace shooter: the statues are alive, but only move while you are not looking. Break all eight before they
-## strike you three times. Lamps, vases and debris can be shot too. Gun, bullets, casings and debris are real objects
+## strike you three times. A partner covers your back (partner.gd). Lamps, vases and debris can be shot too. Gun, bullets, casings and debris are real objects
 ## with shadows. The lamps have no light source inside, so what they light up is Fumen's work, and it goes dark when
 ## they break. Models, textures and sounds come from demo/make_game_assets.py.
-## WASD walk, Shift run, Space jump, left mouse fire, right mouse aim, R reload, 1 to 4 lighting, F full resolution, Enter start, Esc back.
+## WASD walk, Shift run, Space jump, left mouse fire, right mouse aim, R reload, E help the partner,
+## V voice, 1 to 4 lighting, F full resolution, Enter start, Esc back.
 
 const LAMPS := 10
 const MAGAZINE := 12
@@ -51,10 +52,14 @@ class Bullet:
 	var node: MeshInstance3D
 	var velocity: Vector3
 	var life := 2.0
+	var mine := true # false: the partner fired it
 
 
 var player := CharacterBody3D.new()
 var figure := Node3D.new() # the player's body, visible only as a shadow
+var partner: CharacterBody3D
+var voice := "" # a system voice for the partner, if there is one
+var voice_on := true
 var gun: Node3D
 var slide: Node3D
 var trigger: Node3D
@@ -100,6 +105,8 @@ var note := Label.new()
 var count := Label.new()
 var info := Label.new()
 var cross := ColorRect.new()
+var speech := Label.new()
+var speech_time := 0.0
 var red := TextureRect.new()
 
 
@@ -122,6 +129,7 @@ func _ready() -> void:
 	_set_mode(1)
 	_dress_palace()
 	_solids()
+	_map_ways()
 	_load_parts()
 	_capsule(player, 0.32, 1.75)
 	player.collision_layer = 0
@@ -131,11 +139,18 @@ func _ready() -> void:
 	_build_figure()
 	_build_statues()
 	_build_gun()
+	partner = load("res://partner.gd").new()
+	add_child(partner)
+	partner.setup(self)
+	partner.reset(START + Vector3(-1.6, 0, -1.9))
 	_build_hud()
+	for v: Dictionary in DisplayServer.tts_get_voices():
+		if voice == "" and str(v.language).begins_with("en"):
+			voice = v.id
 	_place_player()
 	_warm_up()
 	title.text = "THE STATUES ARE ALIVE"
-	note.text = "They only move while you are not looking.\nBreak all eight before they strike you three times.\n\nWASD walk    Shift run    Space jump    R reload\nLeft mouse fire    Right mouse aim\n\nPress Enter"
+	note.text = "They only move while you are not looking. Your partner's eyes do not stop them.\nBreak all eight before they strike you three times.\n\nWASD walk    Shift run    Space jump    R reload\nLeft mouse fire    Right mouse aim    E help your partner\n\nPress Enter"
 
 
 # Shows every breakable piece once, out of sight, so the first hit does not wait for loading.
@@ -152,15 +167,16 @@ func _warm_up() -> void:
 
 
 func _exit_tree() -> void:
+	DisplayServer.tts_stop()
 	_set_full(true)
 	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	get_viewport().mesh_lod_threshold = 1.0
 
 
-# Draws at 77% of the screen's resolution and sharpens it up, which saves about 4 ms on a GTX 1650.
+# Draws at 74% of the screen's resolution and sharpens it up, which saves about 4 ms on a GTX 1650.
 func _set_full(on: bool) -> void:
 	get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if on else Viewport.SCALING_3D_MODE_FSR
-	get_viewport().scaling_3d_scale = 1.0 if on else 0.77
+	get_viewport().scaling_3d_scale = 1.0 if on else 0.74
 
 
 func _place_player() -> void:
@@ -197,6 +213,8 @@ func _start() -> void:
 		s.whole.visible = true
 		s.body.collision_layer = STATUES
 		s.body.transform = s.home
+	partner.reset(START + Vector3(-1.6, 0, -1.9))
+	_say("")
 	_place_player()
 	lives = LIVES
 	ammo = MAGAZINE
@@ -326,11 +344,16 @@ func _wake() -> void:
 
 func _hunt(s: Statue, delta: float) -> void:
 	s.rest -= delta
-	var to := player.position - s.body.position
+	# It goes for whoever is nearer.
+	var prey: CharacterBody3D = player
+	if partner.state == partner.READY and s.body.position.distance_to(partner.position) < s.body.position.distance_to(player.position):
+		prey = partner
+	var to := prey.position - s.body.position
 	var flat := Vector3(to.x, 0, to.z)
 	var moving := s.rest <= 0.0 and flat.length() > 0.1 and not _seen(s)
 	if moving:
-		s.body.velocity = flat.normalized() * (2.8 + 0.25 * (statues.size() - _left()))
+		var way := _route(s.body.position, prey.position) if flat.length() > 2.0 else flat.normalized()
+		s.body.velocity = way * (2.8 + 0.25 * (statues.size() - _left()))
 		var y := s.body.position.y
 		s.body.move_and_slide()
 		s.body.position.y = y
@@ -338,13 +361,42 @@ func _hunt(s: Statue, delta: float) -> void:
 	if moving != s.sound.playing:
 		s.sound.playing = moving
 	if s.rest <= 0.0 and to.y < 2.0 and flat.length() < 1.35:
+		s.rest = 5.0
+		if prey == partner:
+			partner.strike()
+			return
 		lives -= 1
 		hurt = 1.0
-		s.rest = 5.0
 		player.velocity += flat.normalized() * 7.0 + Vector3(0, 1.5, 0)
 		_sound("hurt")
 		if lives <= 0:
 			_finish(false)
+
+
+# The direction to walk from one place to another, around columns and the fountain.
+func _route(from: Vector3, to: Vector3) -> Vector3:
+	var path := NavigationServer3D.map_get_path(get_world_3d().navigation_map, from, to, true)
+	for point in path:
+		var flat := Vector3(point.x - from.x, 0, point.z - from.z)
+		if flat.length() > 0.25:
+			return flat.normalized()
+	return Vector3.ZERO
+
+
+# Finds the walkable ground from the collision shapes.
+func _map_ways() -> void:
+	var ways := NavigationMesh.new()
+	ways.geometry_parsed_geometry_type = NavigationMesh.PARSED_GEOMETRY_STATIC_COLLIDERS
+	ways.geometry_collision_mask = PALACE
+	ways.agent_radius = 0.5
+	ways.agent_height = 1.75
+	ways.filter_baking_aabb = AABB(Vector3(-15, -0.5, -19), Vector3(30, 3.4, 38))
+	var source := NavigationMeshSourceGeometryData3D.new()
+	NavigationServer3D.parse_source_geometry_data(ways, source, self)
+	NavigationServer3D.bake_from_source_geometry_data(ways, source)
+	var region := NavigationRegion3D.new()
+	region.navigation_mesh = ways
+	add_child(region)
 
 
 # On screen with nothing solid in between.
@@ -385,7 +437,6 @@ func _drop(s: Statue, piece: MeshInstance3D, push: Vector3) -> void:
 
 
 func _hit_statue(s: Statue, at: Vector3, normal: Vector3, along: Vector3) -> void:
-	struck += 1
 	s.hits += 1
 	s.awake = true
 	if s.pieces.is_empty():
@@ -489,12 +540,7 @@ func _fire() -> void:
 	var muzzle := spark.global_position
 	if eye.distance_to(target) < 1.0: # the barrel may already be inside it
 		muzzle = eye
-	var b := Bullet.new()
-	b.velocity = (target - muzzle).normalized() * BULLET_SPEED
-	b.node = _mesh(self, parts.Bullet.mesh, null, muzzle, SMALL)
-	b.node.look_at(muzzle + b.velocity, Vector3.UP if absf(ahead.y) < 0.99 else Vector3.RIGHT)
-	b.node.scale = Vector3.ONE * 2.5 # larger than life, or nobody would see it or its shadow
-	bullets.append(b)
+	_shoot(muzzle, target - muzzle, true)
 	var case := _bit("Casing", null, gun.to_global(Vector3(0.018, 0.045, -0.05)),
 			player.velocity + cam.global_basis * Vector3(randf_range(1.3, 2.0), randf_range(1.2, 1.8), randf_range(0.0, 0.5)))
 	case.get_child(1).scale = Vector3.ONE * 1.3
@@ -510,6 +556,16 @@ func _fire() -> void:
 	_sound("shot", null, -2.0, randf_range(0.97, 1.03))
 
 
+func _shoot(muzzle: Vector3, along: Vector3, mine: bool) -> void:
+	var b := Bullet.new()
+	b.mine = mine
+	b.velocity = along.normalized() * BULLET_SPEED
+	b.node = _mesh(self, parts.Bullet.mesh, null, muzzle, SMALL)
+	b.node.look_at(muzzle + b.velocity, Vector3.UP if absf(along.normalized().y) < 0.99 else Vector3.RIGHT)
+	b.node.scale = Vector3.ONE * 2.5 # larger than life, or nobody would see it or its shadow
+	bullets.append(b)
+
+
 func _ray(from: Vector3, to: Vector3) -> Dictionary:
 	return get_world_3d().direct_space_state.intersect_ray(
 			PhysicsRayQueryParameters3D.create(from, to, PALACE | STATUES | DEBRIS | PROPS))
@@ -522,6 +578,8 @@ func _move_bullets(delta: float) -> void:
 		var hit := _ray(from, to)
 		b.life -= delta
 		if hit:
+			if b.mine and (hit.collider.has_meta("statue") or hit.collider in props):
+				struck += 1
 			_strike(hit, b.velocity.normalized())
 		if hit or b.life <= 0.0:
 			b.node.queue_free()
@@ -537,7 +595,6 @@ func _strike(hit: Dictionary, along: Vector3) -> void:
 	if thing.has_meta("statue"):
 		_hit_statue(thing.get_meta("statue"), at, normal, along)
 	elif thing in props:
-		struck += 1
 		broken += 1
 		props.erase(thing)
 		if thing.has_meta("lamp"):
@@ -687,8 +744,14 @@ func _process(delta: float) -> void:
 	cross.modulate.a = (1.0 - aim) * 0.75
 	red.modulate.a = maxf(hurt, 0.35 * (LIVES - lives) / LIVES if playing else 0.0)
 	count.text = "%s\n%d statues left\n%s" % ["reloading" if reload > 0.0 else "%d / %d" % [ammo, MAGAZINE], _left(), "%d %s left" % [lives, "life" if lives == 1 else "lives"]] if playing else ""
+	speech_time -= delta
+	if speech_time <= 0.0:
+		speech.text = ""
+	if playing and partner.state == partner.DOWN:
+		var near := partner.position.distance_to(player.position) < 2.0
+		speech.text = ("Hold E to help your partner up" + ".".repeat(int(partner.help * 4.0))) if near else "Your partner is down. %d seconds until he turns to stone" % ceili(partner.stone)
 	smooth_ms = lerpf(smooth_ms, _gpu_ms(), 0.05)
-	info.text = "%s   %s resolution (F)   GPU %.1f ms   %d fps" % [MODES[mode], "full" if get_viewport().scaling_3d_scale == 1.0 else "77%", smooth_ms, Engine.get_frames_per_second()]
+	info.text = "%s   %s resolution (F)   GPU %.1f ms   %d fps" % [MODES[mode], "full" if get_viewport().scaling_3d_scale == 1.0 else "74%", smooth_ms, Engine.get_frames_per_second()]
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -705,6 +768,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		match event.keycode:
 			KEY_1, KEY_2, KEY_3, KEY_4: _set_mode(event.keycode - KEY_1)
 			KEY_R: _reload()
+			KEY_V: voice_on = not voice_on
 			KEY_F: _set_full(get_viewport().scaling_3d_scale < 1.0)
 			KEY_ENTER, KEY_KP_ENTER:
 				if state != PLAY:
@@ -719,6 +783,16 @@ func _load_sound(kind: String) -> void:
 	for file: String in [kind, kind + "0", kind + "1", kind + "2"]:
 		if ResourceLoader.exists("res://game/%s.wav" % file):
 			sounds[kind].append(load("res://game/%s.wav" % file))
+
+
+# The partner talks: a subtitle and, if Windows has an English voice, speech.
+func _say(line: String) -> void:
+	speech.text = line
+	speech_time = 2.5
+	if voice != "" and voice_on:
+		DisplayServer.tts_stop()
+		if line != "":
+			DisplayServer.tts_speak(line, voice, 70, 0.75, 1.25)
 
 
 # Plays one of the takes of a sound, at a place or, without one, in the player's ears.
@@ -838,13 +912,7 @@ func _build_gun() -> void:
 	left_home = left_hand.position
 	for node: MeshInstance3D in gun.find_children("*", "MeshInstance3D", true, false):
 		node.layers = SMALL
-		for i in node.mesh.get_surface_count():
-			var skin: StandardMaterial3D = node.mesh.surface_get_material(i)
-			if skin.resource_name in ["glove", "sleeve"]: # a leather and cloth grain
-				skin.uv1_triplanar = true
-				skin.uv1_scale = Vector3.ONE * (9.0 if skin.resource_name == "glove" else 5.0)
-				skin.normal_enabled = true
-				skin.normal_texture = load("res://game/stone_normal.png")
+		_add_grain(node)
 	var glare := StandardMaterial3D.new()
 	glare.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glare.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
@@ -863,6 +931,17 @@ func _build_gun() -> void:
 	flash.shadow_enabled = true
 	flash.light_bake_mode = Light3D.BAKE_DISABLED # gone before it could bounce
 	gun.add_child(flash)
+
+
+# Gives leather and cloth a fine grain.
+func _add_grain(node: MeshInstance3D) -> void:
+	for i in node.mesh.get_surface_count():
+		var skin := node.mesh.surface_get_material(i) as StandardMaterial3D
+		if skin and skin.resource_name in ["glove", "leather", "sleeve", "vest"]:
+			skin.uv1_triplanar = true
+			skin.uv1_scale = Vector3.ONE * (9.0 if skin.resource_name in ["glove", "leather"] else 5.0)
+			skin.normal_enabled = true
+			skin.normal_texture = load("res://game/stone_normal.png")
 
 
 # Rounded body parts behind the camera, for the shadow.
@@ -901,7 +980,7 @@ func _build_hud() -> void:
 	cross.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
 	cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(cross)
-	for item: Array in [[title, 64, Control.PRESET_CENTER_TOP], [note, 26, Control.PRESET_CENTER], [count, 28, Control.PRESET_BOTTOM_RIGHT], [info, 16, Control.PRESET_TOP_LEFT]]:
+	for item: Array in [[title, 64, Control.PRESET_CENTER_TOP], [note, 26, Control.PRESET_CENTER], [speech, 28, Control.PRESET_CENTER_BOTTOM], [count, 28, Control.PRESET_BOTTOM_RIGHT], [info, 16, Control.PRESET_TOP_LEFT]]:
 		var label: Label = item[0]
 		label.add_theme_font_size_override("font_size", item[1])
 		label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
@@ -912,6 +991,7 @@ func _build_hud() -> void:
 		label.set_anchors_and_offsets_preset(item[2], Control.PRESET_MODE_MINSIZE, 24)
 	title.offset_top = 240
 	note.grow_vertical = Control.GROW_DIRECTION_BOTH
+	speech.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	count.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	count.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
