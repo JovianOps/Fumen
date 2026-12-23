@@ -2,7 +2,11 @@
 // uv is viewport uv: 0..1 over the view rect, y down. Scene textures are addressed through BufferUV().
 #include "/Engine/Private/Common.ush"
 #include "/Engine/Private/DistanceFieldLightingShared.ush"
+#if FUMEN_GDF_MOVED
+#include "/Engine/Private/DistanceField/GlobalDistanceFieldShared.ush"
+#else
 #include "/Engine/Private/GlobalDistanceFieldShared.ush"
+#endif
 
 float4 FumenParams;       // intensity, aoStrength, maxDistance, thickness
 float4 FumenParams2;      // rays, steps, temporalBlend, denoiseRadius

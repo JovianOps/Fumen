@@ -1,0 +1,6 @@
+godot/addons/
+godot/palace/
+godot/.godot/
+godot/results/
+godot/*.uid
+godot/game/*.import

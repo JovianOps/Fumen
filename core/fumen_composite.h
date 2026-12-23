@@ -9,11 +9,13 @@ float3 Fumen_CompositeWithAlbedo(float3 color, float3 albedo, float4 gi, float i
     return color * (1.0 - gi.a * aoStrength) + albedo * gi.rgb * intensity;
 }
 
-// Forward renderers have no albedo buffer: the lit color's chroma stands in for it.
-float3 Fumen_Composite(float3 color, float4 gi, float intensity, float aoStrength)
+// Without an albedo buffer the lit color's chroma stands in for it. Black where nothing lights the surface,
+// so prefer a real albedo: an albedo pass, or the surface cache (Fumen_SurfaceInstance).
+float3 Fumen_GuessAlbedo(float3 color)
 {
-    float3 albedo = color / max(max(max(color.r, color.g), color.b), 0.001) * 0.5;
-    return Fumen_CompositeWithAlbedo(color, albedo, gi, intensity, aoStrength);
+    float m = max(max(color.r, color.g), color.b);
+    // Too dark to carry a hue: neutral gray, so unlit surfaces still receive bounce light.
+    return lerp(float3(0.5, 0.5, 0.5), color / max(m, 0.00001) * 0.5, saturate(m * 200.0));
 }
 
 #endif

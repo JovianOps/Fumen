@@ -11,6 +11,16 @@
 #include "SceneRenderTargetParameters.h"
 #include "ShaderParameterStruct.h"
 #include "SystemTextures.h"
+#include "Misc/EngineVersionComparison.h"
+
+// 5.9 moved the global distance field shader and keeps the full setup function private to the renderer.
+#if UE_VERSION_OLDER_THAN(5, 9, 0)
+#define FUMEN_SETUP_GDF SetupGlobalDistanceFieldParameters
+#define FUMEN_GDF_MOVED 0
+#else
+#define FUMEN_SETUP_GDF SetupGlobalDistanceFieldParameters_Minimal
+#define FUMEN_GDF_MOVED 1
+#endif
 
 // Units are centimeters (Unreal world units).
 static TAutoConsoleVariable<int32> CVarEnable(TEXT("r.Fumen"), 1, TEXT("Enable Fumen SSGI."), ECVF_RenderThreadSafe);
@@ -79,6 +89,11 @@ END_SHADER_PARAMETER_STRUCT()
 		{ \
 			return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM5); \
 		} \
+		static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment) \
+		{ \
+			FGlobalShader::ModifyCompilationEnvironment(Parameters, OutEnvironment); \
+			OutEnvironment.SetDefine(TEXT("FUMEN_GDF_MOVED"), FUMEN_GDF_MOVED); \
+		} \
 	}; \
 	IMPLEMENT_GLOBAL_SHADER(ClassName, "/Plugin/Fumen/Private/Fumen.usf", Entry, SF_Compute);
 
@@ -102,7 +117,7 @@ void FFumenViewExtension::PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuil
 		return;
 	}
 	const FViewInfo& View = static_cast<const FViewInfo&>(InView);
-	const FSceneTextureUniformParameters* SceneTextures = Inputs.SceneTextures->GetParameters();
+	const FSceneTextureUniformParameters* SceneTextures = Inputs.SceneTextures->GetContents();
 	FRDGTextureRef SceneColor = SceneTextures->SceneColorTexture;
 	FRDGTextureRef Depth = SceneTextures->SceneDepthTexture;
 	FRDGTextureRef GBufferA = SceneTextures->GBufferATexture;
@@ -227,7 +242,7 @@ void FFumenViewExtension::PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuil
 			{
 				P = MakeParams(Cascade);
 				P->FumenOutputVoxels = GraphBuilder.CreateUAV(VoxelTex[Cascade]);
-				P->GlobalDistanceFieldParameters = SetGlobalDistanceFieldParameters(View.GlobalDistanceFieldInfo.ParameterData);
+				P->GlobalDistanceFieldParameters = FUMEN_SETUP_GDF(View.GlobalDistanceFieldInfo.ParameterData);
 				FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("VoxelLight"), ERDGPassFlags::Compute | ERDGPassFlags::NeverCull,
 					TShaderMapRef<FFumenVoxelLightCS>(ShaderMap), P, FComputeShaderUtils::GetGroupCount(FIntVector(N), FIntVector(4)));
 			}

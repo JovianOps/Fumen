@@ -41,4 +41,13 @@ float4 Fumen_VoxelValue(float3 radiance)
     return float4(min(radiance, float3(16.0, 16.0, 16.0)), 1.0);
 }
 
+// Lives here, not in fumen_voxel_light.h, because adapters call it while defining
+// Fumen_GeometryCoverage, which fumen_voxel_light.h needs before it is included.
+// For engines that voxelize from a signed distance field instead of triangles:
+// 1 when the surface is within half a voxel of the center, fading to 0 at one voxel.
+float Fumen_SDFCoverage(float distance, float voxelSize)
+{
+    return saturate(2.0 - 2.0 * abs(distance) / voxelSize);
+}
+
 #endif

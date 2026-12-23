@@ -31,6 +31,11 @@
 
 #define FUMEN_TWO_PI 6.28318530718
 
+// View depth of the scene at uv. Adapters can define a cheaper version than rebuilding the position.
+#ifndef FUMEN_SCENE_DEPTH
+#define FUMEN_SCENE_DEPTH(uv) Fumen_ViewDepth(Fumen_Position(uv))
+#endif
+
 bool Fumen_Outside01(float2 uv)
 {
     return uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0;
@@ -46,6 +51,16 @@ float Fumen_Noise(float2 p, float f)
 {
     p += 5.588238 * f;
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
+}
+
+// Two independent random numbers per pixel. Shifting Fumen_Noise by a constant only offsets its value, so
+// two shifted copies would put every ray on one curve instead of covering the hemisphere.
+// The additive R2 sequence spreads the samples of successive frames evenly.
+float2 Fumen_Noise2(float2 p, float f)
+{
+    float2 u = float2(frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))),
+                      frac(43.7585453 * frac(dot(p, float2(0.00834531, 0.07368247)))));
+    return frac(u + float2(frac(f * 0.7548776662), frac(f * 0.5698402910)));
 }
 
 // Cosine-weighted direction in the hemisphere around n.

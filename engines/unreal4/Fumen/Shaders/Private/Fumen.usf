@@ -1,0 +1,206 @@
+// Unreal Engine 4.27 adapter for the Fumen core. Positions are translated world space (camera-relative).
+// uv is viewport uv: 0..1 over the view rect, y down. Scene textures are addressed through BufferUV().
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/DistanceFieldLightingShared.ush"
+#include "/Engine/Private/GlobalDistanceFieldShared.ush"
+
+float4 FumenParams;       // intensity, aoStrength, maxDistance, thickness
+float4 FumenParams2;      // rays, steps, temporalBlend, denoiseRadius
+float4 FumenTexel;        // 1/traceSize, traceSize
+float4 FumenVoxelParams;  // voxelSize, resolution, decay, worldSteps (0 = off)
+float4 FumenVoxelBounds;  // translated-world window min, extent
+float3 FumenVoxelUVWOffset;
+float4 FumenVoxelParamsCoarse;
+float4 FumenVoxelBoundsCoarse;
+float3 FumenVoxelUVWOffsetCoarse;
+float3 FumenPreViewTranslation;
+int4 FumenVoxelOrigin;
+int4 FumenVoxelPrevOrigin;
+float4 FumenLightParams;  // x voxel albedo, y shadow steps
+float FumenFrame;
+float FumenHistoryValid;
+
+Texture2D FumenSceneColor;
+Texture2D FumenDepth;
+Texture2D FumenGBufferA;
+Texture2D FumenGBufferC;
+Texture2D FumenTrace;
+Texture2D FumenHistory;
+Texture2D FumenGI;
+Texture3D FumenVoxels;
+Texture3D FumenVoxelsCoarse;
+RWTexture2D<float4> FumenOutput;
+RWTexture3D<float4> FumenOutputVoxels;
+SamplerState FumenPointClamp;
+SamplerState FumenLinearClamp;
+SamplerState FumenLinearWrap;
+
+float2 BufferUV(float2 uv)
+{
+    return (View.ViewRectMin.xy + uv * View.ViewSizeAndInvSize.xy) * View.BufferSizeAndInvSize.zw;
+}
+
+float2 ScreenPos(float2 uv) { return uv * float2(2, -2) + float2(-1, 1); }
+
+float DeviceZAt(float2 uv) { return FumenDepth.SampleLevel(FumenPointClamp, BufferUV(uv), 0).r; }
+
+// ---- Fumen core adapter (contract: Core/*.ush) ----
+bool Fumen_IsSky(float2 uv) { return DeviceZAt(uv) <= 0.0; } // reverse Z, infinite far plane
+
+float3 Fumen_Position(float2 uv)
+{
+    // Clamp keeps sky pixels finite so denoise weights never turn into NaN.
+    float depth = ConvertFromDeviceZ(max(DeviceZAt(uv), 1e-6));
+    return mul(float4(ScreenPos(uv) * depth, depth, 1), View.ScreenToTranslatedWorld).xyz;
+}
+
+float3 Fumen_Normal(float2 uv)
+{
+    return normalize(FumenGBufferA.SampleLevel(FumenPointClamp, BufferUV(uv), 0).xyz * 2 - 1);
+}
+
+float3 Fumen_Color(float2 uv) { return FumenSceneColor.SampleLevel(FumenLinearClamp, BufferUV(uv), 0).rgb; }
+
+float2 Fumen_Project(float3 p, out bool ok)
+{
+    float4 clip = mul(float4(p, 1), View.TranslatedWorldToClip);
+    ok = clip.w > 0;
+    return clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+}
+
+float Fumen_ViewDepth(float3 p) { return mul(float4(p, 1), View.TranslatedWorldToView).z; }
+
+float4 Fumen_Voxel(float3 uvw, int cascade)
+{
+    return cascade == 0 ? FumenVoxels.SampleLevel(FumenLinearWrap, uvw, 0)
+                        : FumenVoxelsCoarse.SampleLevel(FumenLinearWrap, uvw, 0);
+}
+
+float4 Fumen_TraceAt(float2 uv) { return FumenTrace.SampleLevel(FumenPointClamp, uv, 0); }
+
+float4 Fumen_HistoryAt(float2 uv) { return FumenHistory.SampleLevel(FumenLinearClamp, uv, 0); }
+
+// shortcut: camera reprojection only, so moving objects lean on the variance clip. Upgrade: decode GBufferVelocity.
+float2 Fumen_PrevUV(float2 uv)
+{
+    float4 prev = mul(float4(ScreenPos(uv), DeviceZAt(uv), 1), View.ClipToPrevClip);
+    return prev.xy / prev.w * float2(0.5, -0.5) + 0.5;
+}
+
+float4 Fumen_GIAt(float2 uv) { return FumenGI.SampleLevel(FumenPointClamp, uv, 0); }
+
+#include "Core/fumen_lang.ush"
+#include "Core/fumen_trace.ush"
+#include "Core/fumen_temporal.ush"
+#include "Core/fumen_denoise.ush"
+#include "Core/fumen_composite.ush"
+#include "Core/fumen_voxel.ush"
+
+// Mesh voxelization source: the global distance field covers geometry the camera never saw.
+// UE4.27 global distance field functions take absolute world positions (UE5 takes translated world).
+float3 VoxelCenterWorld(int3 v) { return (float3(v) + 0.5) * FumenVoxelParams.x; }
+
+float Fumen_GeometryCoverage(int3 v)
+{
+    if (!Fumen_InWindow(v, FumenVoxelOrigin.xyz, (int)FumenVoxelParams.y)) return 0;
+    return Fumen_SDFCoverage(GetDistanceToNearestSurfaceGlobal(VoxelCenterWorld(v)), FumenVoxelParams.x);
+}
+
+#include "Core/fumen_voxel_light.ush"
+
+// ---- Kernels ----
+[numthreads(4, 4, 4)]
+void VoxelUpdateCS(uint3 id : SV_DispatchThreadID)
+{
+    int n = (int)FumenVoxelParams.y;
+    if (any(id >= (uint)n)) return;
+    FumenOutputVoxels[id] = Fumen_VoxelUpdate(FumenOutputVoxels[id], int3(id), FumenVoxelOrigin.xyz, FumenVoxelPrevOrigin.xyz,
+                                              n, FumenVoxelOrigin.w != 0, FumenVoxelParams.z);
+}
+
+[numthreads(8, 8, 1)]
+void VoxelInjectCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)FumenTexel.zw)) return;
+    float2 uv = (id.xy + 0.5) * FumenTexel.xy;
+    if (Fumen_IsSky(uv)) return;
+
+    float3 worldPos = Fumen_Position(uv) - FumenPreViewTranslation; // stable world space for the toroidal layout
+    int3 texel;
+    if (Fumen_VoxelTexel(worldPos, FumenVoxelParams.x, FumenVoxelOrigin.xyz, (int)FumenVoxelParams.y, texel))
+        FumenOutputVoxels[texel] = Fumen_VoxelValue(Fumen_Color(uv));
+}
+
+// shortcut: one albedo for all distance-field geometry (the GDF has no material); UE4.27 has no surface cache to sample.
+[numthreads(4, 4, 4)]
+void VoxelLightCS(uint3 id : SV_DispatchThreadID)
+{
+    int n = (int)FumenVoxelParams.y;
+    if (any(id >= (uint)n)) return;
+    int3 o = FumenVoxelOrigin.xyz;
+    int3 v = o + Fumen_Wrap(int3(id) - o, n);
+    float coverage = Fumen_GeometryCoverage(v);
+    if (coverage <= 0) return;
+
+    float3 g = GetDistanceFieldGradientGlobal(VoxelCenterWorld(v));
+    float3 normal = dot(g, g) > 0 ? normalize(g) : float3(0, 0, 1);
+    float3 toLight = View.DirectionalLightDirection;
+    // Unreal Lambert is albedo / PI * illuminance; scene color is pre-exposed, so the cache must be too.
+    float3 sun = View.DirectionalLightColor.rgb * (View.PreExposure / PI);
+    float3 ambient = View.SkyLightColor.rgb * View.PreExposure;
+    float shadow = Fumen_VoxelShadow(v, toLight, (int)FumenLightParams.y);
+    FumenOutputVoxels[id] = Fumen_VoxelLight(FumenOutputVoxels[id], float4(FumenLightParams.xxx, coverage), normal, shadow, toLight, sun, ambient);
+}
+
+[numthreads(8, 8, 1)]
+void TraceCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)FumenTexel.zw)) return;
+    float2 uv = (id.xy + 0.5) * FumenTexel.xy;
+
+    FumenTraceParams p;
+    p.pixel = float2(id.xy);
+    p.frame = FumenFrame;
+    p.rays = (int)FumenParams2.x;
+    p.steps = (int)FumenParams2.y;
+    p.maxDistance = FumenParams.z;
+    p.thickness = FumenParams.w;
+    p.worldSteps = (int)FumenVoxelParams.w;
+    p.voxelSize = FumenVoxelParams.x;
+    p.voxelMin = FumenVoxelBounds.xyz;
+    p.voxelExtent = FumenVoxelBounds.w;
+    p.voxelUVWOffset = FumenVoxelUVWOffset;
+    p.coarseVoxelMin = FumenVoxelBoundsCoarse.xyz;
+    p.coarseVoxelExtent = FumenVoxelBoundsCoarse.w;
+    p.coarseVoxelSize = FumenVoxelParamsCoarse.x;
+    p.coarseVoxelUVWOffset = FumenVoxelUVWOffsetCoarse;
+    FumenOutput[id.xy] = Fumen_Trace(uv, p);
+}
+
+[numthreads(8, 8, 1)]
+void TemporalCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)FumenTexel.zw)) return;
+    float2 uv = (id.xy + 0.5) * FumenTexel.xy;
+    FumenOutput[id.xy] = Fumen_Temporal(uv, FumenTexel.xy, FumenParams2.z, FumenHistoryValid > 0.5);
+}
+
+[numthreads(8, 8, 1)]
+void DenoiseCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)FumenTexel.zw)) return;
+    float2 uv = (id.xy + 0.5) * FumenTexel.xy;
+    FumenOutput[id.xy] = Fumen_Denoise(uv, FumenTexel.xy, FumenParams2.w);
+}
+
+[numthreads(8, 8, 1)]
+void CompositeCS(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)View.ViewSizeAndInvSize.xy)) return;
+    float2 uv = (id.xy + 0.5) * View.ViewSizeAndInvSize.zw;
+    int2 pixel = int2(View.ViewRectMin.xy) + int2(id.xy);
+    float4 color = FumenSceneColor.Load(int3(pixel, 0));
+    float3 albedo = FumenGBufferC.Load(int3(pixel, 0)).rgb; // deferred base color: no proxy needed
+    float4 gi = FumenGI.SampleLevel(FumenLinearClamp, uv, 0);
+    FumenOutput[pixel] = float4(Fumen_CompositeWithAlbedo(color.rgb, albedo, gi, FumenParams.x, FumenParams.y), color.a);
+}
