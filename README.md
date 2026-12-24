@@ -146,7 +146,7 @@ Measured on a GTX 1650 at 1080p with the defaults, in a small test room:
 | | Godot 4.8 | Unity 6000.3 |
 |---|---:|---:|
 | Everything | 4.4 ms | 5.0 ms |
-| Without reflections | 3.9 ms | not measured |
+| Without reflections | 3.9 ms | 4.2 ms |
 | Everything at 720p | 2.6 ms | 2.1 ms |
 | Adding an object while running | 1 to 2 ms CPU, once | no visible spike |
 
