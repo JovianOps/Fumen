@@ -21,7 +21,7 @@ void main()
     imageStore(occupancy_img, id, uvec4(FUMEN_DISTANCE_MAX));
     for (int f = 0; f < 6; f++)
     {
-        imageStore(face_img, ivec3(id.x + push.origin.w * n, id.y, id.z + f * n), ivec4(0));
-        imageStore(coverage_img, ivec3(id.xy, id.z + f * n), ivec4(0));
+        imageStore(face_img, ivec3(id.x + push.origin.w * n, id.y, id.z + f * n), ivec4(FUMEN_NO_FACE));
+        for (int k = 0; k < 5; k++) imageStore(coverage_img, ivec3(id.x + k * n, id.y, id.z + f * n), ivec4(0));
     }
 }

@@ -1045,7 +1045,6 @@ func _build_gun() -> void:
 		guns.append(g)
 		for node: MeshInstance3D in g.find_children("*", "MeshInstance3D", true, false):
 			node.layers = SMALL
-			_add_grain(node)
 	gun = guns[0]
 	left_home = gun.get_node("LeftHand").position
 	var glare := StandardMaterial3D.new()
@@ -1067,17 +1066,6 @@ func _build_gun() -> void:
 	flash.light_bake_mode = Light3D.BAKE_DISABLED # gone before it could bounce
 	gun.add_child(flash)
 	_hold(0)
-
-
-# Gives leather and cloth a fine grain.
-func _add_grain(node: MeshInstance3D) -> void:
-	for i in node.mesh.get_surface_count():
-		var skin := node.mesh.surface_get_material(i) as StandardMaterial3D
-		if skin and skin.resource_name in ["glove", "leather", "sleeve", "vest"]:
-			skin.uv1_triplanar = true
-			skin.uv1_scale = Vector3.ONE * (9.0 if skin.resource_name in ["glove", "leather"] else 5.0)
-			skin.normal_enabled = true
-			skin.normal_texture = load("res://game/stone_normal.png")
 
 
 # Rounded body parts behind the camera, for the shadow.

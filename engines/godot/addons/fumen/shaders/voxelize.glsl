@@ -18,23 +18,29 @@ layout(set = 1, binding = 6, r32i) uniform iimage3D coverage_img;
 
 int instance;
 bool two_sided;
-bool emissive;
+float brightness; // 0 = no lamp
 
 #include "core/fumen_surface_pack.h"
 
-void WriteFace(ivec3 texel, vec3 normal, float offset, float coverage)
+void WriteFace(ivec3 texel, vec3 normal, float offset, float coverage, int cells)
 {
     int n = int(frame.scene.x);
     int slice = texel.z + Fumen_FaceOf(normal) * n;
     // Max keeps the winner stable when several triangles share a voxel.
-    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, slice), Fumen_PackFace(instance, emissive, normal, offset));
-    imageAtomicAdd(coverage_img, ivec3(texel.xy, slice), int(coverage * float(FUMEN_COVERAGE_ONE) + 0.5));
+    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, slice), Fumen_PackFace(instance, brightness > 0.0, normal, offset, coverage));
+    int filled = int(coverage * float(FUMEN_COVERAGE_ONE) + fract(dot(normal, vec3(97.31))));
+    imageAtomicAdd(coverage_img, ivec3(texel.xy, slice), filled);
+    imageAtomicOr(coverage_img, ivec3(texel.x + 2 * n, texel.y, slice), cells);
+    if (brightness <= 0.0) return;
+    imageAtomicAdd(coverage_img, ivec3(texel.x + n, texel.y, slice), filled);
+    imageAtomicOr(coverage_img, ivec3(texel.x + 3 * n, texel.y, slice), cells);
+    imageAtomicAdd(coverage_img, ivec3(texel.x + 4 * n, texel.y, slice), Fumen_LampLight(filled, brightness));
 }
 
-void Fumen_WriteSurface(ivec3 texel, vec3 normal, float offset, float coverage)
+void Fumen_WriteSurface(ivec3 texel, vec3 normal, float offset, float coverage, int cells)
 {
-    WriteFace(texel, normal, offset, coverage);
-    if (two_sided) WriteFace(texel, -normal, -offset, coverage);
+    WriteFace(texel, normal, offset, coverage, cells);
+    if (two_sided) WriteFace(texel, -normal, -offset, coverage, cells);
     imageStore(occupancy_img, texel, uvec4(0));
 }
 
@@ -54,7 +60,7 @@ void main()
     if (t >= chunk.y) return;
     instance = chunk.w;
     two_sided = instances[instance * 5 + 4].w >= 2.0;
-    emissive = dot(instances[instance * 5 + 4].rgb, vec3(1.0)) > 0.0;
+    brightness = Fumen_LampBrightness(instances[instance * 5 + 4].rgb);
     bool flip = instances[instance * 5 + 3].w < 0.0;
     int i = chunk.x + t * 3;
     vec3 a = World(i, chunk.z);

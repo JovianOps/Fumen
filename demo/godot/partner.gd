@@ -52,7 +52,6 @@ func setup(owner_game: Node3D) -> void:
 	add_child(gun)
 	for node: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
 		node.layers = SMALL
-		game._add_grain(node)
 	spark = game.spark.duplicate()
 	spark.visible = false
 	gun.add_child(spark)

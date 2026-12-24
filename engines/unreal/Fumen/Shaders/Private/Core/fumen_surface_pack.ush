@@ -7,6 +7,7 @@
 #define FUMEN_DISTANCE_RADIUS 12  // longest empty step, in voxels
 #define FUMEN_DISTANCE_MAX 13     // "nothing within the radius"
 #define FUMEN_OCCUPIED 64         // finished grid only: voxel with surfaces, plus one bit per face present
+#define FUMEN_LAMP 64             // added on top when one of them glows
 
 // ---- Faces: 0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z ----
 
@@ -32,31 +33,30 @@ float3 Fumen_FaceAxis(int face)
 
 // A face word holds the plane of the surface inside its voxel: normal in 10 bits (the two components across the
 // face axis, relative to the one along it), distance from the voxel center along the normal in 5, instance + 1 in
-// the next 15, emissive on top. Always > 0, so 0 can mean empty.
-// When surfaces share a voxel the largest value wins, so a lamp in front of a wall is never lost to the wall, and
-// of one instance's surfaces the outermost is kept.
-int Fumen_PackFace(int instance, bool emissive, float3 n, float offset)
+// the next 15. Never 0, so 0 can mean empty.
+// While triangles come in, the largest value wins and the two top bits rank them: lamps first, so a lamp in front of
+// a wall is never lost to the wall, then triangles by the part of the voxel they fill, so a flag in front of a wall
+// does not color the whole wall. Of one instance's surfaces the outermost is kept. The sign bit is flipped to make
+// signed comparison follow that order; FUMEN_NO_FACE is the value to clear to.
+#define FUMEN_NO_FACE (1 << 31)
+int Fumen_PackFace(int instance, bool emissive, float3 n, float offset, float coverage)
 {
+    int rank = emissive ? 3 : (coverage > 0.5 ? 2 : (coverage > 0.1 ? 1 : 0));
     int axis = Fumen_FaceOf(n) >> 1;
     float2 o = axis == 0 ? float2(n.y, n.z) / abs(n.x) : (axis == 1 ? float2(n.x, n.z) / abs(n.y) : float2(n.x, n.y) / abs(n.z));
     int u = int(floor((o.x * 0.5 + 0.5) * 30.0 + 0.5));
     int v = int(floor((o.y * 0.5 + 0.5) * 30.0 + 0.5));
     int d = int(clamp(floor((offset / FUMEN_PLANE_RANGE * 0.5 + 0.5) * 30.0 + 0.5), 0.0, 30.0));
-    return (emissive ? 1 << 30 : 0) | ((instance + 1) << 15) | (d << 10) | (u << 5) | v;
+    return FUMEN_NO_FACE ^ (rank << 30) ^ (((instance + 1) << 15) | (d << 10) | (u << 5) | v);
 }
+
+// For words still coming in, before Fumen_FinishFace.
+bool Fumen_FaceGlows(int word) { return word != FUMEN_NO_FACE && (((word ^ FUMEN_NO_FACE) >> 30) & 3) == 3; }
 
 int Fumen_FaceInstance(int word) { return ((word >> 15) & 32767) - 1; }
 
 // Distance of the surface from its voxel's center along the normal, in voxels.
 float Fumen_FaceOffset(int word) { return (float((word >> 10) & 31) / 15.0 - 1.0) * FUMEN_PLANE_RANGE; }
-
-// A surface that covers less of its voxel than this is dropped. Stored, it would block light like a full wall, and
-// moldings and other small detail would darken everything around them. Lamps always stay.
-#define FUMEN_COVERAGE_ONE 1024 // coverage is summed over triangles as integers
-bool Fumen_KeepFace(int word, int coverage)
-{
-    return word != 0 && (coverage * 4 >= FUMEN_COVERAGE_ONE || word >= 1 << 30);
-}
 
 float3 Fumen_FaceNormal(int word, int face)
 {
@@ -66,6 +66,66 @@ float3 Fumen_FaceNormal(int word, int face)
     if (face < 4) return normalize(float3(o.x, s, o.y));
     return normalize(float3(o.x, o.y, s));
 }
+
+#define FUMEN_COVERAGE_ONE 1024 // coverage is summed over triangles as integers
+
+// Finishes a face once every triangle is in: returns the word to store, or 0 to drop the face. The two top bits of a
+// finished word say how open the surface is, in quarters. A column in a large voxel then lets most rays pass and stops
+// the rest. Stored as a full wall it would darken the room, and dropped it would light it up.
+// lampCoverage: the part of coverage that glows. cells, lampCells: 3x3 columns of 3 sample points each, set where a
+// surface or a lamp passes. Folded surfaces have more area than one can see, and the columns tell how much that is.
+// glow: how much of its own light the stored face sends out, so that a small flame in a large voxel does not shine
+// like a block of fire, and logs over the coals hide part of them.
+int Fumen_FinishFace(int word, int face, int coverage, int lampCoverage, int cells, int lampCells, out float glow)
+{
+    glow = 0.0;
+    if (word == FUMEN_NO_FACE) return 0;
+    int rank = ((word ^ FUMEN_NO_FACE) >> 30) & 3;
+    word &= (1 << 30) - 1;
+    // Only count the part of the voxel this plane reaches. Rays test the plane, so they know about the rest.
+    float3 n = Fumen_FaceNormal(word, face);
+    float3 o = face < 2 ? n.yzx : (face < 4 ? n.zxy : n);
+    float inside = 0.0;
+    FUMEN_LOOP for (int k = 0; k < 16; k++)
+    {
+        float2 p = (float2(float(k & 3), float(k >> 2)) - float2(1.5, 1.5)) * 0.25;
+        if (abs(Fumen_FaceOffset(word) - dot(o.xy, p)) <= 0.54 * abs(o.z)) inside += 1.0 / 16.0;
+    }
+    float seen = 1.0; // thin things can miss every sample
+    float lampSeen = 1.0;
+    FUMEN_LOOP for (int m = 0; m < 9; m++)
+    {
+        FUMEN_LOOP for (int layer = 0; layer < 3; layer++) // from the front to the back
+        {
+            int bit = 1 << (((face & 1) == 0 ? 2 - layer : layer) * 9 + m);
+            if ((cells & bit) == 0) continue;
+            seen += 1.0;
+            if ((lampCells & bit) != 0) lampSeen += 1.0;
+            break;
+        }
+    }
+    inside = max(inside, 0.1);
+    float filled = min(float(coverage) / float(FUMEN_COVERAGE_ONE), seen * 0.1) / inside;
+    float lamp = min(float(lampCoverage) / float(FUMEN_COVERAGE_ONE), lampSeen * 0.1) / inside;
+    int open = int(clamp(floor((1.0 - filled) * 4.0 + 0.3), 0.0, rank == 3 ? 3.0 : 4.0)); // a lamp is never lost
+    glow = saturate((rank == 3 ? lamp : filled) / (1.0 - 0.25 * float(min(open, 3))));
+    return open == 4 ? 0 : word | (open << 30);
+}
+
+// Lamps of different brightness can share a voxel, like flames over a bed of coals, but it stores the color of only one.
+// Sum Fumen_LampLight next to lampCoverage while triangles come in, then multiply glow by Fumen_LampMix.
+float Fumen_LampBrightness(float3 emission) { return clamp(dot(emission, float3(0.3333, 0.3333, 0.3333)), 0.0, 500.0); }
+
+int Fumen_LampLight(int filled, float brightness) { return int(float(filled) * brightness * 16.0 + 0.5); }
+
+float Fumen_LampMix(int lampLight, int lampCoverage, float brightness)
+{
+    if (lampCoverage <= 0 || brightness <= 0.0) return 1.0;
+    return float(lampLight) / (float(lampCoverage) * brightness * 16.0);
+}
+
+// Part of the rays a finished face lets through.
+float Fumen_FaceOpen(int word) { return float((word >> 30) & 3) * 0.25; }
 
 // Shared-exponent HDR color, 9 bits per channel.
 // dither in 0..1: 0.5 rounds to nearest. A random value keeps slow averages from sticking to a rounding step.

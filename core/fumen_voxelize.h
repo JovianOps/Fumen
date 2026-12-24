@@ -1,8 +1,9 @@
 // Fumen mesh voxelization: writes triangle surfaces into the surface cache, including geometry
 // the camera has never seen. Include after fumen_lang.h and fumen_voxel.h. The adapter defines:
-//   void Fumen_WriteSurface(int3 texel, float3 normal, float offset, float coverage)   texel is already wrapped;
+//   void Fumen_WriteSurface(int3 texel, float3 normal, float offset, float coverage, int cells)   texel is already wrapped;
 //       offset = distance of the surface from the voxel center along the normal, in voxels.
 //       coverage = part of the voxel's cross section this triangle fills, 0..1
+//       cells = which of the voxel's 3x3x3 sample points it passes, for Fumen_FinishFace. Combine them with OR.
 // One thread per triangle. The triangle is projected on its dominant axis, and each covered cell of
 // that plane writes the voxels the surface passes through. Cost per triangle <= resolution^2 cells.
 #ifndef FUMEN_VOXELIZE
@@ -90,13 +91,26 @@ void Fumen_VoxelizeTriangle(float3 a, float3 b, float3 c, float voxelSize, int3 
             float b0 = clamp(w - slope, w0, w1);
             float b1 = clamp(w + slope, w0, w1);
             int d1 = int(floor(b1));
+            float heights[9];
+            FUMEN_LOOP for (int k = 0; k < 9; k++)
+            {
+                float2 s = p + float2(float(k - k / 3 * 3) - 1.0, float(k / 3) - 1.0) / 3.0;
+                bool covered = min(min(side * Fumen_Edge(s, A.xy, B.xy), side * Fumen_Edge(s, B.xy, C.xy)), side * Fumen_Edge(s, C.xy, A.xy)) >= 0.0;
+                heights[k] = covered ? w - (N.x * (s.x - p.x) + N.y * (s.y - p.y)) / N.z : -1000000.0;
+            }
             FUMEN_LOOP for (int d = int(floor(b0)); d <= d1; d++)
             {
                 int3 q = Fumen_FromDominant(int3(u, v, d), axis);
                 if (Fumen_InWindow(q, origin, n))
                 {
                     float part = b1 - b0 < 0.001 ? 1.0 : (min(b1, float(d) + 1.0) - max(b0, float(d))) / (b1 - b0);
-                    Fumen_WriteSurface(Fumen_Wrap(q, n), nrm, (w - float(d) - 0.5) * N.z, share * part);
+                    int cells = 0;
+                    FUMEN_LOOP for (int m = 0; m < 9; m++)
+                    {
+                        int layer = int(floor(clamp((heights[m] - float(d)) * 3.0, -1.0, 3.0)));
+                        if (layer >= 0 && layer < 3) cells |= 1 << (layer * 9 + m);
+                    }
+                    Fumen_WriteSurface(Fumen_Wrap(q, n), nrm, (w - float(d) - 0.5) * N.z, share * part, cells);
                 }
             }
         }

@@ -33,7 +33,11 @@ void main()
         if (mip == 0)
         {
             if (bits >= FUMEN_OCCUPIED)
-                v = Fumen_ConeVoxel(bits, f, ((bits >> f) & 1) != 0 ? Fumen_UnpackRadiance(Fumen_LoadRadiance(texel, c, f)) : vec3(0.0));
+            {
+                int word = ((bits >> f) & 1) != 0 ? Fumen_LoadFace(texel, c, f) : 0;
+                int away = ((bits >> (f ^ 1)) & 1) != 0 ? Fumen_LoadFace(texel, c, f ^ 1) : 0;
+                v = Fumen_ConeVoxel(word, word != 0 ? Fumen_UnpackRadiance(Fumen_LoadRadiance(texel, c, f)) : vec3(0.0), away);
+            }
         }
         else
         {

@@ -1,4 +1,4 @@
-// Fumen denoise: edge-aware 8-tap blur weighted by depth and normals.
+// Fumen denoise: edge-aware 8-tap blur weighted by distance from the surface plane and by normals.
 // Include after fumen_lang.h. The adapter defines, before including:
 //   float4 Fumen_GIAt(float2 uv)       accumulated GI, point sampled
 //   bool   Fumen_IsSky(float2 uv)
@@ -15,6 +15,7 @@ float4 Fumen_Denoise(float2 uv, float2 texel, float radius)
     if (radius <= 0.0 || Fumen_IsSky(uv)) return center;
 
     float depth = FUMEN_SCENE_DEPTH(uv);
+    float3 pos = Fumen_Position(uv);
     float3 n = Fumen_Normal(uv);
     float4 sum = center;
     float wsum = 1.0;
@@ -23,9 +24,9 @@ float4 Fumen_Denoise(float2 uv, float2 texel, float radius)
         float a = float(k) * 0.785398163;
         float reach = ((k & 1) == 1) ? 2.0 : 1.0; // diagonals reach further
         float2 suv = uv + float2(cos(a), sin(a)) * (reach * radius) * texel;
-        float wDepth = exp(-abs(FUMEN_SCENE_DEPTH(suv) - depth) / (0.05 * depth + 0.001));
-        float wNormal = pow(saturate(dot(n, Fumen_Normal(suv))), 8.0);
-        float w = wDepth * wNormal;
+        // Distance from the plane of the center: strict across edges and steps, open along slanted surfaces.
+        float off = abs(dot(Fumen_Position(suv) - pos, n));
+        float w = exp(-off / (0.004 * depth + 0.0001)) * pow(saturate(dot(n, Fumen_Normal(suv))), 32.0);
         sum += Fumen_GIAt(suv) * w;
         wsum += w;
     }

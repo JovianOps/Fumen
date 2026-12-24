@@ -10,6 +10,10 @@ void UFumenSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UFumenSubsystem::Deinitialize()
 {
+	if (Extension)
+	{
+		Extension->ReleaseHistories();
+	}
 	Extension.Reset();
 	Super::Deinitialize();
 }

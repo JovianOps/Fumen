@@ -1,0 +1,326 @@
+// Fumen screen passes for Unreal: Prepare -> Trace -> Temporal -> Denoise, the same for Reflect, then Composite.
+// LearnCS and LearnResolveCS measure the average base color and glow of every material the camera sees.
+// Positions are translated world space (camera-relative). uv is viewport uv: 0..1 over the view rect, y down.
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/DeferredShadingCommon.ush"
+
+Texture2D FumenSceneColor;
+Texture2D FumenDepth;
+Texture2D FumenGBufferA;
+Texture2D FumenGBufferB;
+Texture2D FumenGBufferC;
+Texture2D FumenVelocity;
+Texture2D FumenGeometry;    // written by Prepare: world normal, view depth
+Texture2D FumenColor;       // last frame's lit picture at trace resolution, or this frame's scene color
+Texture2D FumenInput;       // Temporal: new samples. Denoise, Composite: accumulated bounce light
+Texture2D FumenReflection;
+Texture2D FumenHistory;
+Texture2D FumenInfo;        // view depth and frames averaged, last frame
+Texture3D FumenCone0;
+Texture3D FumenCone1;
+RWTexture2D<float4> FumenOutput;
+RWTexture2D<float2> FumenInfoOut;
+RWTexture2D<float4> FumenLit;
+RWStructuredBuffer<uint> FumenSeen; // 8 per material: summed share of light sent on in 1/1023, summed weight, summed pre-exposed emission in 1/64
+RWStructuredBuffer<float4> FumenMaterialsRW;
+SamplerState FumenPointClamp;
+SamplerState FumenLinearClamp;
+float4 FumenSettle;         // frames to average, allowed spread
+float4 FumenBlur;           // radius in pixels, 1 = scale it by the alpha channel (reflections)
+float FumenLimit;           // brightest single sample
+float FumenCrease;          // reach of the contact shadows (cm), 0 = off
+
+#include "FumenCommon.ush"
+
+float2 BufferUV(float2 uv)
+{
+    return (View.ViewRectMin.xy + uv * View.ViewSizeAndInvSize.xy) * View.BufferSizeAndInvSize.zw;
+}
+
+float2 ScreenPos(float2 uv) { return uv * float2(2, -2) + float2(-1, 1); }
+
+float DeviceZAt(float2 uv) { return FumenDepth.SampleLevel(FumenPointClamp, BufferUV(uv), 0).r; }
+
+// ---- Fumen core adapter (contract: Core/*.ush) ----
+bool Fumen_IsSky(float2 uv) { return DeviceZAt(uv) <= 0.0; } // reverse Z, infinite far plane
+
+float SceneDepthAt(float2 uv) { return ConvertFromDeviceZ(max(DeviceZAt(uv), 1e-6)); }
+
+float3 Fumen_Position(float2 uv)
+{
+    float depth = SceneDepthAt(uv);
+    return mul(float4(ScreenPos(uv) * depth, depth, 1), View.ScreenToTranslatedWorld).xyz;
+}
+
+#ifdef FUMEN_PACKED_GEOMETRY
+#define FUMEN_SCENE_DEPTH(uv) FumenGeometry.SampleLevel(FumenPointClamp, uv, 0).w
+float3 Fumen_Normal(float2 uv) { return FumenGeometry.SampleLevel(FumenPointClamp, uv, 0).xyz; }
+#else
+#define FUMEN_SCENE_DEPTH(uv) SceneDepthAt(uv)
+float3 Fumen_Normal(float2 uv)
+{
+    return normalize(FumenGBufferA.SampleLevel(FumenPointClamp, BufferUV(uv), 0).xyz * 2 - 1 + float3(0, 1e-6, 0));
+}
+#endif
+#define FUMEN_GI_DEPTH(uv) FumenGeometry.SampleLevel(FumenPointClamp, uv, 0).w
+#define FUMEN_GI_NORMAL(uv) FumenGeometry.SampleLevel(FumenPointClamp, uv, 0).xyz
+
+float2 Fumen_Project(float3 p, out bool ok)
+{
+    float4 clip = mul(float4(p, 1), View.TranslatedWorldToClip);
+    ok = clip.w > 0;
+    return clip.xy / clip.w * float2(0.5, -0.5) + 0.5;
+}
+
+float Fumen_ViewDepth(float3 p) { return mul(float4(p, 1), View.TranslatedWorldToView).z; }
+
+float4 PrevClip(float2 uv)
+{
+    float depth = SceneDepthAt(uv);
+    return mul(float4(ScreenPos(uv), max(DeviceZAt(uv), 1e-6), 1) * depth, View.ClipToPrevClip);
+}
+
+float2 Fumen_PrevUV(float2 uv)
+{
+    float4 encoded = FumenVelocity.SampleLevel(FumenPointClamp, BufferUV(uv), 0);
+    float4 clip = PrevClip(uv);
+    float2 prev = encoded.x > 0 ? ScreenPos(uv) - DecodeVelocityFromTexture(encoded).xy : clip.xy / clip.w;
+    return prev * float2(0.5, -0.5) + 0.5;
+}
+
+float3 Fumen_Color(float2 uv)
+{
+    if (FumenMisc.y > 0.5) return FumenColor.SampleLevel(FumenLinearClamp, Fumen_PrevUV(uv), 0).rgb * FumenMisc.w;
+    return FumenColor.SampleLevel(FumenLinearClamp, BufferUV(uv), 0).rgb;
+}
+
+float4 Fumen_TraceAt(float2 uv) { return FumenInput.SampleLevel(FumenPointClamp, uv, 0); }
+#define FUMEN_TEMPORAL_INFO
+float2 Fumen_HistoryInfo(float2 uv) { return FumenInfo.SampleLevel(FumenPointClamp, uv, 0).xy; }
+float Fumen_CurrentDepth(float2 uv) { return min(SceneDepthAt(uv), 65000.0); }
+float Fumen_PrevDepth(float2 uv) { return min(PrevClip(uv).w, 65000.0); }
+float4 Fumen_HistoryAt(float2 uv) { return FumenHistory.SampleLevel(FumenLinearClamp, uv, 0) * float4(FumenMisc.www, 1); }
+
+static bool s_readReflection = false;
+float4 Fumen_GIAt(float2 uv)
+{
+    if (s_readReflection) return FumenReflection.SampleLevel(FumenPointClamp, uv, 0);
+    return FumenInput.SampleLevel(FumenPointClamp, uv, 0);
+}
+
+float4 Fumen_LoadCone(int c, int mip, float3 voxel, int face)
+{
+    float n = FumenScene.x * (mip == 0 ? 1.0 : 0.5);
+    float3 t = (voxel - n * floor(voxel / n) + 1 + float3(c, 0, face) * (n + 2)) / (float3(FUMEN_CASCADES, 1, 6) * (n + 2));
+    if (mip == 0) return FumenCone0.SampleLevel(FumenLinearClamp, t, 0);
+    return FumenCone1.SampleLevel(FumenLinearClamp, t, 0);
+}
+
+#include "Core/fumen_cone.ush"
+
+float3 WorldTrace(float3 pos, float3 n, float3 dir, float aperture, float jitter)
+{
+    return Fumen_SurfaceTraceFiltered(pos - FumenPreViewTranslation, n, dir, aperture, jitter) * View.PreExposure;
+}
+// 0.3 is about the angle one ray stands for after denoising.
+#define FUMEN_WORLD_TRACE(pos, n, dir, jitter) WorldTrace(pos, n, dir, 0.3, jitter)
+#define FUMEN_WORLD_REFLECT(pos, n, dir, aperture, jitter) WorldTrace(pos, n, dir, aperture, jitter)
+#define FUMEN_LIMIT FumenLimit
+#include "Core/fumen_trace.ush"
+#include "Core/fumen_crease.ush"
+#include "Core/fumen_reflect.ush"
+#include "Core/fumen_temporal.ush"
+#include "Core/fumen_denoise.ush"
+#include "Core/fumen_composite.ush"
+#include "Core/fumen_upsample.ush"
+
+bool TraceUV(int2 id, out float2 uv)
+{
+    uv = (id + 0.5) * FumenTexel.xy;
+    return all(id < (int2)FumenTexel.zw);
+}
+
+FumenTraceParams TraceParams(int2 id)
+{
+    FumenTraceParams p;
+    p.pixel = id;
+    p.frame = FumenMisc.x;
+    p.rays = (int)FumenParams2.x;
+    p.steps = (int)FumenParams2.y;
+    p.maxDistance = FumenParams.z;
+    p.thickness = FumenParams.w;
+    p.worldSteps = (int)FumenMisc.z;
+    return p;
+}
+
+bool IsUnlit(float2 uv)
+{
+    return DecodeShadingModelId(FumenGBufferB.SampleLevel(FumenPointClamp, BufferUV(uv), 0).a) == SHADINGMODELID_UNLIT;
+}
+
+// ---- Kernels ----
+[numthreads(8, 8, 1)]
+void PrepareCS(int2 id : SV_DispatchThreadID)
+{
+    float2 uv;
+    if (TraceUV(id, uv)) FumenOutput[id] = float4(Fumen_Normal(uv), min(SceneDepthAt(uv), 65000.0));
+}
+
+[numthreads(8, 8, 1)]
+void TraceCS(int2 id : SV_DispatchThreadID)
+{
+    float2 uv;
+    if (!TraceUV(id, uv)) return;
+    float4 gi = Fumen_Trace(uv, TraceParams(id));
+    // Extra darkening and contact shadows never run together; both travel in alpha.
+    if (FumenCrease > 0) gi.a = Fumen_IsSky(uv) ? 1 : Fumen_Openness(uv, FumenCrease, Fumen_Noise(id, FumenMisc.x));
+    FumenOutput[id] = gi;
+}
+
+[numthreads(8, 8, 1)]
+void ReflectCS(int2 id : SV_DispatchThreadID)
+{
+    float2 uv;
+    if (!TraceUV(id, uv)) return;
+    FumenTraceParams p = TraceParams(id);
+    p.steps *= 2;
+    p.maxDistance *= 4; // reflections show distant things
+    float roughness = FumenGBufferB.SampleLevel(FumenPointClamp, BufferUV(uv), 0).b;
+    s_skyRoughness = roughness;
+    FumenOutput[id] = Fumen_Reflect(uv, p, View.TranslatedWorldCameraOrigin, roughness, FumenParams2.w);
+}
+
+[numthreads(8, 8, 1)]
+void TemporalCS(int2 id : SV_DispatchThreadID)
+{
+    float2 uv;
+    if (!TraceUV(id, uv)) return;
+    float2 info;
+    FumenOutput[id] = Fumen_TemporalSettle(uv, FumenTexel.xy, FumenSettle.x, FumenSettle.y, FumenMisc.y > 0.5, info);
+    FumenInfoOut[id] = info;
+}
+
+[numthreads(8, 8, 1)]
+void DenoiseCS(int2 id : SV_DispatchThreadID)
+{
+    float2 uv;
+    if (!TraceUV(id, uv)) return;
+    if (FumenBlur.y > 0.5 && FumenInput.Load(int3(id, 0)).a >= 1) // no reflection here
+    {
+        FumenOutput[id] = float4(0, 0, 0, 1);
+        return;
+    }
+    // Pixels that averaged many frames need less blur, which leaves small shadows and carvings alone.
+    float frames = max(FumenInfo.Load(int3(id, 0)).y, 1);
+    float radius = FumenBlur.x * (FumenBlur.y > 0.5 ? min(Fumen_GIAt(uv).a * 3, 1) : saturate(sqrt(FumenBlur.z / frames)));
+    FumenOutput[id] = Fumen_Denoise(uv, FumenTexel.xy, radius);
+}
+
+[numthreads(8, 8, 1)]
+void CompositeCS(int2 id : SV_DispatchThreadID)
+{
+    int2 size = (int2)View.ViewSizeAndInvSize.xy;
+    if (any(id >= size)) return;
+    float2 uv = (id + 0.5) * View.ViewSizeAndInvSize.zw;
+    int2 pixel = int2(View.ViewRectMin.xy) + id;
+    float4 c = FumenSceneColor.Load(int3(pixel, 0));
+    if (!Fumen_IsSky(uv) && !IsUnlit(uv))
+    {
+        float3 base = FumenGBufferC.Load(int3(pixel, 0)).rgb;
+        float3 material = FumenGBufferB.Load(int3(pixel, 0)).rgb; // metallic, specular, roughness
+        float4 us, vs, weights;
+        Fumen_UpsampleTaps(uv, FumenTexel.zw, FumenTexel.xy, us, vs, weights);
+        float4 gi = Fumen_UpsampleWith(us, vs, weights);
+        if (FumenCrease > 0)
+        {
+            gi.rgb *= Fumen_CreaseScale(Fumen_Openness(uv, FumenCrease, Fumen_Noise(id, FumenMisc.x)), gi.a);
+            gi.a = 0;
+        }
+        c.rgb = Fumen_CompositeWithAlbedo(c.rgb, base * (1 - material.r), gi, FumenParams.x, FumenParams.y);
+        float share = FumenParams2.w > 0 ? Fumen_ReflectionShare(material.b, FumenParams2.w) : 0;
+        float3 reflection = gi.rgb;
+        if (share > 0)
+        {
+            s_readReflection = true;
+            reflection = lerp(reflection, Fumen_UpsampleWith(us, vs, weights).rgb, share);
+        }
+        float nov = saturate(dot(Fumen_Normal(uv), normalize(View.TranslatedWorldCameraOrigin - Fumen_Position(uv))));
+        c.rgb += reflection * Fumen_SpecularWeight(lerp(0.08 * material.g, base, material.r), material.b, nov) * FumenParams.x;
+    }
+    FumenOutput[pixel] = c;
+    int2 div = max((int2)round(size * FumenTexel.xy), 1);
+    if (all(id - id / div * div == 0) && all(id / div < (int2)FumenTexel.zw)) FumenLit[id / div] = c;
+}
+
+// Doubtful pixels only teach a material until this much was seen of it for sure.
+#define FUMEN_KNOWN 256
+
+// One pixel of every 8x8 trace pixels, another one each frame. Runs right after the base pass, when scene color
+// holds nothing but emission.
+[numthreads(8, 8, 1)]
+void LearnCS(int2 id : SV_DispatchThreadID)
+{
+    float2 uv;
+    float2 jitter = Fumen_Noise2(id, FumenMisc.x);
+    if (!TraceUV(id * 8 + int2(jitter * 8), uv) || Fumen_IsSky(uv)) return;
+    bool unlit = IsUnlit(uv);
+    float3 pos = Fumen_Position(uv);
+    float3 n = unlit ? normalize(View.TranslatedWorldCameraOrigin - pos) : Fumen_Normal(uv); // unlit surfaces store no normal
+    bool fits;
+    int instance = Fumen_SurfaceInstanceFit(pos - FumenPreViewTranslation, n, fits);
+    if (instance < 0) return;
+    int m = MaterialOf(instance);
+    if (m == FUMEN_MATERIALS - 1) return;
+    fits = fits || unlit;
+    if (!fits && FumenMaterials[m * 2 + 1].a >= FUMEN_KNOWN) return;
+    // A voxel can hold a neighboring object instead: a wall behind a shield would learn the color of the shield.
+    // Small voxels that store this very surface and whose neighbors all agree count for a lot more.
+    int cascade = Fumen_CascadeAt(pos - FumenPreViewTranslation, 1.0);
+    uint weight = !fits ? 1 : (cascade == 0 ? 64 : (cascade == 1 ? 8 : 1));
+    float reach = Fumen_CascadeSize(cascade);
+    float3 side = normalize(cross(n, abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+    float3 up = cross(side, n);
+    UNROLL for (int k = 0; k < 4; k++)
+    {
+        int other = Fumen_SurfaceInstance(pos - FumenPreViewTranslation + (k < 2 ? side : up) * ((k & 1) != 0 ? reach : -reach), n);
+        if (other >= 0 && MaterialOf(other) != m) weight = 1;
+    }
+    // What the surface sends on of light from all sides. Rough dark wood sends on 3% besides its paint, polish 8%.
+    float3 paint = FumenGBufferC.SampleLevel(FumenPointClamp, BufferUV(uv), 0).rgb;
+    float3 material = FumenGBufferB.SampleLevel(FumenPointClamp, BufferUV(uv), 0).rgb; // metallic, specular, roughness
+    float3 sent = paint * (1 - material.r) + Fumen_SpecularWeight(lerp(0.08 * material.g, paint, material.r), material.b, 0.5);
+    // Carvings, joints and gaps smaller than the voxels catch part of that light again, which the smooth voxels do not know.
+    float open = unlit ? 1 : Fumen_Openness(uv, 2 * Fumen_CascadeSize(0), jitter.x);
+    sent *= open / (1 - sent * (1 - open));
+    uint3 base = unlit ? 0 : (uint3)(saturate(sent) * 1023 + 0.5);
+    uint3 glow = (uint3)(clamp(FumenSceneColor.SampleLevel(FumenPointClamp, BufferUV(uv), 0).rgb, 0, 100) * 64 + 0.5);
+    InterlockedAdd(FumenSeen[m * 8], base.r * weight);
+    InterlockedAdd(FumenSeen[m * 8 + 1], base.g * weight);
+    InterlockedAdd(FumenSeen[m * 8 + 2], base.b * weight);
+    InterlockedAdd(FumenSeen[m * 8 + 3], weight);
+    InterlockedAdd(FumenSeen[m * 8 + 4], glow.r * weight);
+    InterlockedAdd(FumenSeen[m * 8 + 5], glow.g * weight);
+    InterlockedAdd(FumenSeen[m * 8 + 6], glow.b * weight);
+    if (fits) InterlockedAdd(FumenSeen[m * 8 + 7], weight);
+}
+
+[numthreads(64, 1, 1)]
+void LearnResolveCS(uint m : SV_DispatchThreadID)
+{
+    float weight = FumenSeen[m * 8 + 3];
+    if (weight == 0) return;
+    float3 base = float3(FumenSeen[m * 8], FumenSeen[m * 8 + 1], FumenSeen[m * 8 + 2]) / (1023.0 * weight);
+    float3 glow = float3(FumenSeen[m * 8 + 4], FumenSeen[m * 8 + 5], FumenSeen[m * 8 + 6]) / (64.0 * weight * View.PreExposure);
+    float4 old = FumenMaterialsRW[m * 2];
+    float4 oldGlow = FumenMaterialsRW[m * 2 + 1]; // a = how much was seen for sure
+    float sure = min(oldGlow.a + FumenSeen[m * 8 + 7], 1e6);
+    if (sure >= FUMEN_KNOWN && oldGlow.a < FUMEN_KNOWN) old.a = 0; // forget the doubtful start
+    float total = min(old.a + weight, 1e6); // settles, so looking around does not change the light
+    FumenMaterialsRW[m * 2] = float4(lerp(old.rgb, base, weight / total), total);
+    // A flame looks brighter from one side than from another, so its glow settles like the base color. Only a lamp that
+    // gets switched changes quickly.
+    float now = dot(glow, 1), was = dot(oldGlow.rgb, 1);
+    float adapt = max(weight / total, max(now, was) > 4 * min(now, was) + 0.1 ? min(weight / 4096, 0.06) : 0);
+    FumenMaterialsRW[m * 2 + 1] = float4(lerp(oldGlow.rgb, glow, adapt), sure);
+    for (int k = 0; k < 8; k++) FumenSeen[m * 8 + k] = 0;
+}

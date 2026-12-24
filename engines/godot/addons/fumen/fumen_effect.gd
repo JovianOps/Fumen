@@ -37,7 +37,7 @@ const ORIGIN_SNAP := 4
 ## Voxels per axis per cascade. There are three cascades, each 4x larger than the last.
 @export_range(16, 128) var voxel_resolution := 64
 ## Voxel size of the finest cascade.
-@export var voxel_size := 0.25
+@export var voxel_size := 0.125
 ## Faces relit per cascade per frame. Fixes the relighting cost; lower values react more slowly.
 @export_range(1024, 65536) var surface_updates := 8192
 ## Bounce rays per relit face.
@@ -47,7 +47,7 @@ const ORIGIN_SNAP := 4
 ## Off saves about a quarter of the cost. Turn off the environment's reflected light too, or the sky reflects twice.
 @export var reflections := true
 ## Rougher surfaces reuse the bounce light, which costs nothing extra.
-@export_range(0.1, 1.0) var reflection_max_roughness := 0.5
+@export_range(0.1, 1.0) var reflection_max_roughness := 0.4
 
 var _rd: RenderingDevice
 var _shaders := {}
@@ -174,7 +174,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 		for k in CASCADES:
 			var c := (_next_cascade + k) % CASCADES
 			var cell := voxel_size * pow(CASCADE_SCALE, c)
-			var origin := Vector3i((cam.origin / (cell * ORIGIN_SNAP)).floor()) * ORIGIN_SNAP - Vector3i.ONE * (n / 2)
+			var origin := Vector3i((cam.origin / (cell * ORIGIN_SNAP)).round()) * ORIGIN_SNAP - Vector3i.ONE * (n / 2)
 			var resized := not is_equal_approx(_cascade_size[c], cell)
 			if _cascade_version[c] == FumenGeometry.version and _cascade_origin[c] == origin and not resized:
 				continue
@@ -297,7 +297,7 @@ func _voxelize(c: int, prev_origin: Vector3i, reset: bool) -> void:
 	_dispatch("distance", [_img(0, _scratch[1]), _img(1, _scratch[0])], vg, [], _push(origin, c, Vector3i.ZERO, 1))
 	_dispatch("distance", [_img(0, _scratch[0]), _img(1, _distance)], vg, [], _push(origin, c, Vector3i.ZERO, 2))
 	_rd.buffer_clear(_face_list, c * 4, 4)
-	_dispatch("surface_list", [_img(0, _faces), _img(1, _radiance), _img(2, _indirect), _buf(3, _face_list), _img(4, _distance), _img(5, _coverage)], vg, [],
+	_dispatch("surface_list", [_img(0, _faces), _img(1, _radiance), _img(2, _indirect), _buf(3, _face_list), _img(4, _distance), _img(5, _coverage), _buf(6, FumenGeometry.instances)], vg, [],
 			_push(origin, c, prev_origin, 1 if reset else 0))
 
 
@@ -311,7 +311,7 @@ func _create_scene(n: int) -> void:
 	fmt.height = n
 	fmt.depth = n * FACES
 	_faces = _rd.texture_create(fmt, RDTextureView.new())
-	fmt.width = n
+	fmt.width = n * 5 # coverage, how much of it glows, the sample points of both, then the light of the lamps
 	_coverage = _rd.texture_create(fmt, RDTextureView.new())
 	fmt.width = n * CASCADES
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT

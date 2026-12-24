@@ -21,7 +21,26 @@ def grid(position, nu, nv, closed_u=False):
     i, j = np.meshgrid(np.arange(nu), np.arange(nv), indexing="ij")
     a = (i * (nv + 1) + j).ravel()
     b, c, d = a + nv + 1, a + nv + 2, a + 1
-    return p, np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]), np.stack([u.ravel(), v.ravel()], 1)
+    return p, np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]), unwrap(p.reshape(nu + 1, nv + 1, 3))
+
+
+SHIFT = np.random.default_rng(1)
+
+
+def unwrap(p):
+    """Texture coordinates in meters along the patch, its longer side along V, so wood grain follows every beam.
+    Each patch starts somewhere else in the texture. Closed rings get whole meters, so they have no seam."""
+    lengths = []
+    for axis in (0, 1):
+        q = np.moveaxis(p, axis, 0)
+        s = np.concatenate([[0], np.cumsum(np.quantile(np.linalg.norm(np.diff(q, axis=0), axis=2), .75, axis=1))])
+        if s[-1] > .6 and np.abs(q[0] - q[-1]).max() < 1e-6:
+            s *= round(s[-1]) / s[-1]
+        lengths.append(s)
+    u, v = np.meshgrid(*lengths, indexing="ij")
+    if lengths[0][-1] > lengths[1][-1]:
+        u, v = -v, u
+    return np.stack([u.ravel(), v.ravel()], 1) + SHIFT.random(2) * 4
 
 
 def join(*parts):
@@ -41,9 +60,9 @@ def box(x, y, z, w, h, d):
         for s in (-1, 1):
             n, a, b = np.zeros(3), np.zeros(3), np.zeros(3)
             n[axis], a[(axis + 1) % 3], b[(axis + 2) % 3] = s, 1, s
-            sides.append(grid(lambda u, v: [0.5 * n[k] + (u - .5) * a[k] + (v - .5) * b[k] for k in range(3)], 1, 1))
+            sides.append(grid(lambda u, v: [(0.5 * n[k] + (u - .5) * a[k] + (v - .5) * b[k]) * (w, h, d)[k] for k in range(3)], 1, 1))
     p, f, t = join(*sides)
-    return p * [w, h, d] + [x, y + h / 2, z], f, t
+    return p + [x, y + h / 2, z], f, t
 
 
 def lathe(profile, around, along, ripple=None):
@@ -192,23 +211,25 @@ def wall(w=4.0, h=6.2):
     return join(grid(position, 100, 120), box(0, 0, 0, w, h, .3))
 
 
-def save(folder, name, mesh):
-    p, f, _ = mesh
+def save(folder, name, mesh, unwrapped=False):
+    p, f, own_t = mesh
     face = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
     keep = np.linalg.norm(face, axis=1) > 1e-12
     f, face = f[keep], face[keep]
-    # Average normals by position, but only over faces within 50 degrees, so carved edges stay sharp.
+    # Average normals by position, but only over faces within 50 degrees of each other, so carved edges stay sharp.
     unit = face / np.linalg.norm(face, axis=1, keepdims=True)
     _, weld = np.unique(np.round(p, 5), axis=0, return_inverse=True)
     weld = weld.ravel()
     corner = weld[f]
-    smooth = np.zeros((weld.max() + 1, 3))
-    for k in range(3):
-        np.add.at(smooth, corner[:, k], face)
-    smooth /= np.maximum(np.linalg.norm(smooth, axis=1, keepdims=True), 1e-12)
-    normals = smooth[corner]
-    sharp = np.einsum("ijk,ik->ij", normals, unit) < .64
-    normals = np.where(sharp[..., None], unit[:, None, :], normals)
+    order = np.argsort(corner.ravel(), kind="stable")  # face corners, grouped by position
+    count = np.bincount(corner.ravel())
+    first, count = (np.cumsum(count) - count)[corner.ravel()], count[corner.ravel()]
+    own = np.repeat(np.arange(corner.size), count)
+    other = order[np.repeat(first - np.cumsum(count) + count, count) + np.arange(len(own))] // 3
+    near = np.einsum("ij,ij->i", unit[own // 3], unit[other]) > .64
+    normals = np.zeros((corner.size, 3))
+    np.add.at(normals, own[near], face[other[near]])
+    normals = (normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)).reshape(-1, 3, 3)
     table, index = np.unique(np.round(normals.reshape(-1, 3), 3), axis=0, return_inverse=True)
     index = index.reshape(-1, 3)
     # Texture coordinates in meters, projected along each face's main axis.
@@ -217,6 +238,8 @@ def save(folder, name, mesh):
     coords = np.take_along_axis(p[f], np.repeat(flat[:, None, :], 3, 1), 2)
     t, tex = np.unique(np.round(coords.reshape(-1, 2), 4), axis=0, return_inverse=True)
     tex = tex.reshape(-1, 3)
+    if unwrapped:
+        t, tex = own_t, f
     with open(folder / f"{name}.obj", "w", newline="\n") as o:
         o.write(f"o {name}\n")
         o.writelines("v %.4f %.4f %.4f\n" % tuple(q) for q in p)

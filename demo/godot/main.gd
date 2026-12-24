@@ -19,6 +19,8 @@ var time := 0.0
 
 func _ready() -> void:
 	_setup()
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA
+	RenderingServer.directional_shadow_atlas_set_size(8192, false)
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	text.position = Vector2(16, 12)

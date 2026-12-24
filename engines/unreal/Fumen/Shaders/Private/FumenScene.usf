@@ -1,0 +1,253 @@
+// Fumen surface cache for Unreal: voxelizes static meshes and keeps their lighting up to date.
+// When geometry or the window changes: Clear -> Voxelize -> Distance x3 -> List. Every frame: Light, ConeBuild.
+#include "FumenCommon.ush"
+
+int FumenGroupStart;  // Voxelize: first chunk of this dispatch
+
+RWTexture3D<int> FumenFacesRW;
+RWTexture3D<int> FumenCoverageRW; // one cascade: how much of its voxel each face fills, then how much of that glows, then the sample points of both, then the light of the lamps
+RWTexture3D<int> FumenRadianceOut;
+RWTexture3D<int> FumenIndirectRW;
+RWTexture3D<uint> FumenDistanceRW; // occupancy, a scratch grid or the final grid
+Texture3D<uint> FumenDistanceSource;
+RWStructuredBuffer<int> FumenFaceCount; // per cascade
+RWStructuredBuffer<int> FumenFaceListRW;
+StructuredBuffer<int> FumenFaceList;
+StructuredBuffer<int> FumenFaceCountRO;
+StructuredBuffer<float3> FumenVertices;
+StructuredBuffer<int> FumenIndices;
+StructuredBuffer<int4> FumenChunks;    // first index, triangles, 0, instance
+StructuredBuffer<float4> FumenLights;  // 4 per light: position, 1/range^2; color, spot scale; direction to the light, spot offset; size, falloff exponent (0 = inverse square)
+Texture3D<float4> FumenConeFine;
+RWTexture3D<float4> FumenConeRW;
+
+[numthreads(4, 4, 4)]
+void ClearCS(int3 id : SV_DispatchThreadID)
+{
+    if (all(id == 0)) FumenFaceCount[FumenOrigin.w] = 0;
+    int n = Fumen_Resolution();
+    if (any(id >= n)) return;
+    FumenDistanceRW[id] = FUMEN_DISTANCE_MAX;
+    for (int f = 0; f < 6; f++)
+    {
+        FumenFacesRW[Fumen_FaceTexel(id, FumenOrigin.w, f)] = FUMEN_NO_FACE;
+        for (int k = 0; k < 5; k++) FumenCoverageRW[Fumen_FaceTexel(id, k, f)] = 0;
+    }
+}
+
+static int s_instance;
+static bool s_twoSided;
+static float s_brightness; // 0 = no lamp
+
+void WriteFace(int3 texel, float3 normal, float offset, float coverage, int cells)
+{
+    int face = Fumen_FaceOf(normal);
+    // Max keeps the winner stable when several triangles share a voxel.
+    InterlockedMax(FumenFacesRW[Fumen_FaceTexel(texel, FumenOrigin.w, face)], Fumen_PackFace(s_instance, s_brightness > 0, normal, offset, coverage));
+    int filled = (int)(coverage * FUMEN_COVERAGE_ONE + frac(dot(normal, 97.31)));
+    InterlockedAdd(FumenCoverageRW[Fumen_FaceTexel(texel, 0, face)], filled);
+    InterlockedOr(FumenCoverageRW[Fumen_FaceTexel(texel, 2, face)], cells);
+    if (s_brightness <= 0) return;
+    InterlockedAdd(FumenCoverageRW[Fumen_FaceTexel(texel, 1, face)], filled);
+    InterlockedOr(FumenCoverageRW[Fumen_FaceTexel(texel, 3, face)], cells);
+    InterlockedAdd(FumenCoverageRW[Fumen_FaceTexel(texel, 4, face)], Fumen_LampLight(filled, s_brightness));
+}
+
+void Fumen_WriteSurface(int3 texel, float3 normal, float offset, float coverage, int cells)
+{
+    WriteFace(texel, normal, offset, coverage, cells);
+    if (s_twoSided) WriteFace(texel, -normal, -offset, coverage, cells);
+    FumenDistanceRW[texel] = 0;
+}
+
+#include "Core/fumen_voxelize.ush"
+
+float3 ToWorld(int index)
+{
+    float4 p = float4(FumenVertices[FumenIndices[index]], 1);
+    return float3(dot(FumenInstances[s_instance * FUMEN_INSTANCE], p), dot(FumenInstances[s_instance * FUMEN_INSTANCE + 1], p), dot(FumenInstances[s_instance * FUMEN_INSTANCE + 2], p));
+}
+
+// One group per chunk of up to 64 triangles of one submesh.
+[numthreads(64, 1, 1)]
+void VoxelizeCS(int3 group : SV_GroupID, int3 local : SV_GroupThreadID)
+{
+    int4 chunk = FumenChunks[group.x + FumenGroupStart];
+    if (local.x >= chunk.y) return;
+    s_instance = chunk.w;
+    s_twoSided = InstanceTwoSided(s_instance);
+    s_brightness = Fumen_LampBrightness(InstanceEmission(s_instance));
+    bool flip = FumenInstances[s_instance * FUMEN_INSTANCE + 3].w < 0;
+    int i = chunk.x + local.x * 3;
+    Fumen_VoxelizeTriangle(ToWorld(i), ToWorld(i + (flip ? 2 : 1)), ToWorld(i + (flip ? 1 : 2)),
+                           Fumen_CascadeSize(FumenOrigin.w), FumenOrigin.xyz, Fumen_Resolution());
+}
+
+int Fumen_LoadDistanceSource(int3 texel) { return (int)FumenDistanceSource[texel]; }
+#include "Core/fumen_surface_build.ush"
+
+[numthreads(4, 4, 4)]
+void DistanceCS(int3 id : SV_DispatchThreadID)
+{
+    int n = Fumen_Resolution();
+    if (any(id >= n)) return;
+    int axis = FumenPrevOrigin.w;
+    // The last axis writes the cascade's slot in the shared grid.
+    FumenDistanceRW[axis == 2 ? Fumen_FaceTexel(id, FumenOrigin.w, 0) : id] = Fumen_DistanceAxis(id, axis, FumenOrigin.xyz, n);
+}
+
+// Lists the faces that exist, so relighting never visits empty space, and drops lighting that no longer applies.
+[numthreads(4, 4, 4)]
+void ListCS(int3 id : SV_DispatchThreadID)
+{
+    int n = Fumen_Resolution();
+    if (any(id >= n)) return;
+    int c = FumenOrigin.w;
+    int3 v = FumenOrigin.xyz + Fumen_Wrap(id - FumenOrigin.xyz, n);
+    bool keep = FumenPrevOrigin.w == 0 && Fumen_InWindow(v, FumenPrevOrigin.xyz, n);
+    int capacity = n * n * n;
+    int present = 0;
+    bool dropped = false;
+    for (int f = 0; f < 6; f++)
+    {
+        int3 t = Fumen_FaceTexel(id, c, f);
+        int word = FumenFacesRW[t];
+        float glow;
+        int done = Fumen_FinishFace(word, f, FumenCoverageRW[Fumen_FaceTexel(id, 0, f)], FumenCoverageRW[Fumen_FaceTexel(id, 1, f)],
+                                    FumenCoverageRW[Fumen_FaceTexel(id, 2, f)], FumenCoverageRW[Fumen_FaceTexel(id, 3, f)], glow);
+        bool used = done != 0;
+        bool lamp = Fumen_FaceGlows(word);
+        if (lamp) glow *= Fumen_LampMix(FumenCoverageRW[Fumen_FaceTexel(id, 4, f)], FumenCoverageRW[Fumen_FaceTexel(id, 1, f)], Fumen_LampBrightness(InstanceEmission(Fumen_FaceInstance(word ^ FUMEN_NO_FACE))));
+        if (word != done) FumenFacesRW[t] = done;
+        if (word != FUMEN_NO_FACE && !used) dropped = true;
+        if (!used || !keep)
+        {
+            FumenRadianceOut[t] = 0;
+            FumenIndirectRW[t] = 0;
+        }
+        int3 ageSlot = t + int3(0, 0, 6 * n); // times this face was lit, then its glow
+        FumenIndirectRW[ageSlot] = (used && keep ? FumenIndirectRW[ageSlot] & 255 : 0) | ((int)(glow * 255 + 0.5) << 8);
+        if (!used) continue;
+        present |= 1 << f;
+        if (lamp) present |= FUMEN_LAMP;
+        int slot;
+        InterlockedAdd(FumenFaceCount[c], 1, slot);
+        if (slot < capacity) FumenFaceListRW[c * capacity + slot] = id.x | (id.y << 7) | (id.z << 14) | (f << 21);
+    }
+    // Rays learn which faces exist from the grid, so they never read empty slots.
+    if (present != 0) FumenDistanceRW[Fumen_FaceTexel(id, c, 0)] = FUMEN_OCCUPIED + present;
+    else if (dropped) FumenDistanceRW[Fumen_FaceTexel(id, c, 0)] = 1; // empty after all
+}
+
+#ifdef FUMEN_WRITE_RADIANCE
+float4 Fumen_Sun() { return float4(View.DirectionalLightDirection, 0.00465); } // our sun is 0.53 degrees wide
+float3 Fumen_SunColor() { return View.DirectionalLightColor.rgb; } // already divided by PI
+float3 Fumen_Ambient() { return 0; }
+float Fumen_LocalLightRadius(int i) { return FumenLights[i * 4 + 3].x; }
+int Fumen_LocalLightCount() { return (int)FumenScene.w; }
+
+// Same falloff as DynamicLightingCommon.ush.
+float3 Fumen_LocalLight(int i, float3 p, out float3 toLight, out float dist)
+{
+    float4 pos = FumenLights[i * 4];
+    float4 color = FumenLights[i * 4 + 1];
+    float4 spot = FumenLights[i * 4 + 2];
+    float falloff = FumenLights[i * 4 + 3].y;
+    float3 d = pos.xyz - p;
+    float sq = max(dot(d, d), 0.0001);
+    dist = sqrt(sq);
+    toLight = d / dist;
+    float fade = saturate(1 - (sq * pos.w) * (sq * pos.w));
+    float cone = saturate(dot(spot.xyz, toLight) * color.w + spot.w);
+    float reach = falloff > 0 ? pow(1 - saturate(sq * pos.w), falloff) : fade * fade / (sq + 1);
+    return color.rgb * (reach * cone * cone);
+}
+
+#include "Core/fumen_surface_light.ush"
+
+// Relights a fixed number of faces per cascade per frame, so the cost does not grow with the scene.
+[numthreads(64, 1, 1)]
+void LightCS(int3 id : SV_DispatchThreadID)
+{
+    int n = Fumen_Resolution();
+    int c = FumenOrigin.w;
+    int capacity = n * n * n;
+    int total = min(FumenFaceCountRO[c], capacity);
+    int budget = (int)FumenScene.y;
+    if (id.x >= min(total, budget)) return;
+    uint index = ((uint)FumenMisc.x * (uint)budget + (uint)id.x) % (uint)total;
+    int listed = FumenFaceList[c * capacity + (int)index];
+    int3 texel = int3(listed & 127, (listed >> 7) & 127, (listed >> 14) & 127);
+    int face = listed >> 21;
+    int3 slot = Fumen_FaceTexel(texel, c, face);
+    int word = FumenFaces[slot];
+    if (word == 0) return;
+
+    int instance = Fumen_FaceInstance(word);
+    int3 origin = Fumen_CascadeOrigin(c);
+    int3 v = origin + Fumen_Wrap(texel - origin, n);
+    float2 seed = float2(texel.xy) + float2(texel.z * 13.0 + face * 71.0, texel.z * 7.0);
+    FumenFaceLight l = Fumen_LightFace(v, c, face, word, seed, FumenMisc.x, (int)FumenScene.z);
+
+    // Unchanged light averages over more and more visits until it stands still. New faces start with short averages.
+    int3 ageSlot = slot + int3(0, 0, 6 * n);
+    int aged = FumenIndirectRW[ageSlot];
+    int age = min((aged & 255) + 1, 255);
+    FumenIndirectRW[ageSlot] = (aged & ~255) | age;
+    float young = 2.0 / (age + 1);
+    float keep = exp(-3.0 * FumenPrevOrigin.w / 255.0);
+    float2 dither = Fumen_Noise2(seed.yx + 17.0, FumenMisc.x);
+    int oldIndirect = FumenIndirectRW[slot];
+    int oldRadiance = FumenRadianceRW[slot];
+    float3 indirect = oldIndirect == 0 ? l.indirect : lerp(Fumen_UnpackRadiance(oldIndirect), l.indirect, max(max(0.2 * keep, 0.01), young));
+    float3 radiance = InstanceReflectance(instance) * (l.direct + indirect) + InstanceEmission(instance) * ((aged >> 8) / 255.0);
+    if (oldRadiance != 0) radiance = lerp(Fumen_UnpackRadiance(oldRadiance), radiance, max(max(0.5 * keep, 0.03), young));
+    FumenIndirectRW[slot] = Fumen_PackRadianceDithered(indirect, dither.x);
+    FumenRadianceRW[slot] = Fumen_PackRadianceDithered(radiance, dither.y);
+}
+#endif
+
+float4 Fumen_LoadCone(int c, int mip, float3 voxel, int face) { return 0; } // not traced here
+#include "Core/fumen_cone.ush"
+
+// Filters one cascade for wide footprints: mip 0 copies faces, mip 1 merges 2x2x2 voxels.
+// Every tile has a one-texel border holding the wrapped-around neighbors, so hardware filtering works in the atlas.
+[numthreads(4, 4, 4)]
+void ConeBuildCS(int3 id : SV_DispatchThreadID)
+{
+    int c = FumenOrigin.w;
+    int mip = FumenPrevOrigin.w;
+    int fine = Fumen_Resolution();
+    int n = fine >> mip;
+    if (any(id >= n + 2)) return;
+    int3 texel = Fumen_Wrap(id - 1, n);
+    int bits = mip == 0 ? Fumen_LoadDistance(texel, c) : 0;
+    for (int f = 0; f < 6; f++)
+    {
+        float4 v = 0;
+        if (mip == 0)
+        {
+            if (bits >= FUMEN_OCCUPIED)
+            {
+                int word = ((bits >> f) & 1) != 0 ? Fumen_LoadFace(texel, c, f) : 0;
+                int away = ((bits >> (f ^ 1)) & 1) != 0 ? Fumen_LoadFace(texel, c, f ^ 1) : 0;
+                v = Fumen_ConeVoxel(word, word != 0 ? Fumen_UnpackRadiance(Fumen_LoadRadiance(texel, c, f)) : 0, away);
+            }
+        }
+        else
+        {
+            int3 tile = int3(c, 0, f) * (fine + 2) + texel * 2 + 1;
+            int a = f >> 1;
+            int3 along = int3(a == 0, a == 1, a == 2);
+            int3 sideU = along.zxy;
+            int3 sideV = along.yzx;
+            int front = 1 - (f & 1);
+            for (int k = 0; k < 4; k++)
+            {
+                int3 t = tile + sideU * (k & 1) + sideV * (k >> 1);
+                v += 0.25 * Fumen_ConeOver(FumenConeFine[t + along * front], FumenConeFine[t + along * (1 - front)]);
+            }
+        }
+        FumenConeRW[id + int3(c, 0, f) * (n + 2)] = v;
+    }
+}

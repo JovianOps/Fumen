@@ -12,7 +12,7 @@ namespace Fumen
     /// </summary>
     class FumenSceneGeometry : System.IDisposable
     {
-        const int Stride = 5;            // float4 per instance: world rows 0-2; albedo, winding sign; emission, metallic (+2 = two-sided)
+        const int Stride = 5;            // float4 per instance: world rows 0-2; albedo, (1 + roughness) * winding sign; emission, metallic (+2 = two-sided)
         const int ChunkTriangles = 64;   // one voxelize group
         const int MaxInstances = 32766;  // FUMEN_MAX_INSTANCES
         const int MaxLights = 32;
@@ -190,7 +190,7 @@ namespace Fumen
         void Write(int slot, in Matrix4x4 matrix, Material m)
         {
             Color albedo = Color.gray.linear, emission = Color.black;
-            float extra = 0;
+            float extra = 0, rough = 0.8f;
             if (m != null)
             {
                 albedo = m.HasColor(BaseColorId) ? m.GetColor(BaseColorId).linear : m.HasColor(ColorId) ? m.GetColor(ColorId).linear : albedo;
@@ -200,6 +200,7 @@ namespace Fumen
                     emission = m.GetColor(EmissionColorId); // an HDR property, so already linear
                     if (m.HasTexture(EmissionMapId)) emission *= TextureColor(m.GetTexture(EmissionMapId));
                 }
+                if (m.HasFloat(SmoothnessId)) rough = 1 - Mathf.Clamp01(m.GetFloat(SmoothnessId));
                 extra = (m.HasFloat(MetallicId) ? Mathf.Clamp01(m.GetFloat(MetallicId)) : 0) + (m.HasFloat(CullId) && m.GetFloat(CullId) == 0 ? 2 : 0);
             }
             int o = slot * Stride;
@@ -208,7 +209,7 @@ namespace Fumen
             Set(o + 1, matrix.GetRow(1), ref changed);
             Set(o + 2, matrix.GetRow(2), ref changed);
             // Mirroring flips the winding, so the voxelizer swaps two corners back.
-            Set(o + 3, new Vector4(albedo.r, albedo.g, albedo.b, matrix.determinant < 0 ? -1 : 1), ref changed);
+            Set(o + 3, new Vector4(albedo.r, albedo.g, albedo.b, (1 + rough) * (matrix.determinant < 0 ? -1 : 1)), ref changed);
             if ((data[o + 4].w >= 2) != (extra >= 2) || ((Vector3)data[o + 4] != Vector3.zero) != (emission.maxColorComponent > 0)) voxelsChanged = true;
             Set(o + 4, new Vector4(emission.r, emission.g, emission.b, extra), ref changed);
             if (changed) MarkDirty(o);
@@ -504,6 +505,7 @@ namespace Fumen
         static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
         static readonly int EmissionMapId = Shader.PropertyToID("_EmissionMap");
         static readonly int MetallicId = Shader.PropertyToID("_Metallic");
+        static readonly int SmoothnessId = Shader.PropertyToID("_Smoothness");
         static readonly int CullId = Shader.PropertyToID("_Cull");
     }
 }

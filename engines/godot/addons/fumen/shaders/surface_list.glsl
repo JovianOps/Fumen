@@ -11,10 +11,11 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 layout(push_constant, std430) uniform Push { ivec4 origin; ivec4 prev_origin; } push; // origin.w cascade, prev_origin.w reset
 layout(set = 1, binding = 0, r32i) uniform iimage3D face_img;
 layout(set = 1, binding = 1, r32i) uniform writeonly iimage3D radiance_img;
-layout(set = 1, binding = 2, r32i) uniform writeonly iimage3D indirect_img;
+layout(set = 1, binding = 2, r32i) uniform iimage3D indirect_img;
 layout(set = 1, binding = 3, std430) restrict buffer Faces { int count[4]; int faces[]; };
 layout(set = 1, binding = 4, r8ui) uniform writeonly uimage3D distance_img;
 layout(set = 1, binding = 5, r32i) uniform readonly iimage3D coverage_img;
+layout(set = 1, binding = 6, std430) restrict readonly buffer Instances { vec4 instances[]; };
 
 void main()
 {
@@ -31,20 +32,26 @@ void main()
     {
         ivec3 t = ivec3(id.x + c * n, id.y, id.z + f * n);
         int word = imageLoad(face_img, t).r;
-        bool used = Fumen_KeepFace(word, imageLoad(coverage_img, ivec3(id.xy, id.z + f * n)).r);
-        if (word != 0 && !used)
-        {
-            imageStore(face_img, t, ivec4(0));
-            dropped = true;
-        }
+        float glow;
+        int filled[5]; // coverage, how much of it glows, the sample points of both, the light of the lamps
+        for (int k = 0; k < 5; k++) filled[k] = imageLoad(coverage_img, ivec3(id.x + k * n, id.y, id.z + f * n)).r;
+        int done = Fumen_FinishFace(word, f, filled[0], filled[1], filled[2], filled[3], glow);
+        bool used = done != 0;
+        bool lamp = Fumen_FaceGlows(word);
+        if (lamp) glow *= Fumen_LampMix(filled[4], filled[1], Fumen_LampBrightness(instances[Fumen_FaceInstance(word ^ FUMEN_NO_FACE) * 5 + 4].rgb));
+        if (word != done) imageStore(face_img, t, ivec4(done));
+        if (word != FUMEN_NO_FACE && !used) dropped = true;
         if (!used || !keep)
         {
             imageStore(radiance_img, t, ivec4(0));
             imageStore(indirect_img, t, ivec4(0));
-            imageStore(indirect_img, t + ivec3(0, 0, 6 * n), ivec4(0)); // age
         }
+        ivec3 age_slot = t + ivec3(0, 0, 6 * n); // times this face was lit, then its glow
+        int age = used && keep ? imageLoad(indirect_img, age_slot).r & 255 : 0;
+        imageStore(indirect_img, age_slot, ivec4(age | (int(glow * 255.0 + 0.5) << 8)));
         if (!used) continue;
         present |= 1 << f;
+        if (lamp) present |= FUMEN_LAMP;
         int slot = atomicAdd(count[c], 1);
         if (slot < capacity) faces[c * capacity + slot] = id.x | (id.y << 7) | (id.z << 14) | (f << 21);
     }
