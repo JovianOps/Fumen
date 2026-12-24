@@ -12,6 +12,9 @@ class FFumenViewExtension : public FSceneViewExtensionBase
 public:
 	FFumenViewExtension(const FAutoRegister& AutoRegister) : FSceneViewExtensionBase(AutoRegister) {}
 
+	/** Frees the cached textures. Call before the last reference goes: they may only be freed on the render thread. */
+	void ReleaseHistories();
+
 	virtual void SetupViewFamily(FSceneViewFamily& InViewFamily) override {}
 	virtual void SetupView(FSceneViewFamily& InViewFamily, FSceneView& InView) override {}
 	virtual void BeginRenderViewFamily(FSceneViewFamily& InViewFamily) override {}

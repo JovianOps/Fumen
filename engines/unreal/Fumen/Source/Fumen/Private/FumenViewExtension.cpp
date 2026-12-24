@@ -7,6 +7,7 @@
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RenderUtils.h"
+#include "RenderingThread.h"
 #include "SceneRendering.h"
 #include "SceneRenderTargetParameters.h"
 #include "ShaderParameterStruct.h"
@@ -40,7 +41,7 @@ static TAutoConsoleVariable<int32> CVarWorldSteps(TEXT("r.Fumen.WorldSteps"), 48
 static TAutoConsoleVariable<int32> CVarMeshVoxels(TEXT("r.Fumen.MeshVoxelization"), 1,
 	TEXT("Voxelize geometry from the global distance field so unseen surfaces bounce light. Needs mesh distance fields."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarVoxelAlbedo(TEXT("r.Fumen.VoxelAlbedo"), 0.5f, TEXT("Albedo assumed for distance-field voxels."), ECVF_RenderThreadSafe);
-static TAutoConsoleVariable<int32> CVarShadowSteps(TEXT("r.Fumen.ShadowSteps"), 16, TEXT("Sun shadow march steps per voxel; 0 = unshadowed."), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarShadowSteps(TEXT("r.Fumen.ShadowSteps"), 32, TEXT("Sun shadow distance field steps per voxel; 0 = unshadowed."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarVoxelDecay(TEXT("r.Fumen.VoxelDecay"), 0.97f, TEXT("Per-frame retention of cached voxels."), ECVF_RenderThreadSafe);
 
 // One parameter struct for every kernel; each pass fills what it uses and the rest is stripped.
@@ -104,6 +105,12 @@ FUMEN_SHADER(FFumenTraceCS, "TraceCS")
 FUMEN_SHADER(FFumenTemporalCS, "TemporalCS")
 FUMEN_SHADER(FFumenDenoiseCS, "DenoiseCS")
 FUMEN_SHADER(FFumenCompositeCS, "CompositeCS")
+
+void FFumenViewExtension::ReleaseHistories()
+{
+	ENQUEUE_RENDER_COMMAND(FumenRelease)([this](FRHICommandListImmediate&) { Histories.Empty(); });
+	FlushRenderingCommands();
+}
 
 bool FFumenViewExtension::IsActiveThisFrame_Internal(const FSceneViewExtensionContext& Context) const
 {

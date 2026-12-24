@@ -36,7 +36,7 @@ struct FumenTraceParams
 
 #ifndef FUMEN_WORLD_TRACE
 // Front-to-back march through the voxel cache. Voxels are premultiplied, so trilinear filtering is correct.
-float3 Fumen_VoxelTrace(float3 origin, float3 dir, FumenTraceParams p)
+float3 Fumen_VoxelTrace(float3 pos, float3 n, float3 dir, FumenTraceParams p)
 {
     float3 lo = p.voxelMin;
     float3 hi = lo + float3(p.voxelExtent, p.voxelExtent, p.voxelExtent);
@@ -44,7 +44,10 @@ float3 Fumen_VoxelTrace(float3 origin, float3 dir, FumenTraceParams p)
     float3 coarseHi = coarseLo + float3(p.coarseVoxelExtent, p.coarseVoxelExtent, p.coarseVoxelExtent);
     float3 radiance = float3(0.0, 0.0, 0.0);
     float coverage = 0.0;
-    float t = p.voxelSize * 1.5; // skip the origin's own voxel
+    // Skip the surface's own voxels, which are as large as the cascade the ray starts in.
+    float startSize = Fumen_OutsideBox(pos, lo, hi) ? p.coarseVoxelSize : p.voxelSize;
+    float3 origin = pos + n * startSize;
+    float t = startSize * 1.5;
     FUMEN_LOOP for (int k = 0; k < p.worldSteps; k++)
     {
         float3 q = origin + dir * t;
@@ -72,7 +75,7 @@ float3 Fumen_VoxelTrace(float3 origin, float3 dir, FumenTraceParams p)
     }
     return radiance;
 }
-#define FUMEN_WORLD_TRACE(pos, n, dir, jitter) Fumen_VoxelTrace(pos + n * p.voxelSize, dir, p)
+#define FUMEN_WORLD_TRACE(pos, n, dir, jitter) Fumen_VoxelTrace(pos, n, dir, p)
 #endif
 
 // Marches the depth buffer. True when the ray passes behind a surface by less than its thickness; suv = where.

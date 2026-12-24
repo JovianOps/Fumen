@@ -26,7 +26,7 @@ Godot and Unity:
 6. **Accumulate and denoise.** Reprojected history is clamped to local color variance, then filtered using depth and normals. While no light or object changes, up to 128 frames are averaged, so still light stands still. A changed light resets this at once, a moved object partly.
 7. **Composite.** Bounce light is multiplied by each pixel's own base color, drawn in a small unlit pass.
 
-Unreal still uses the older two-grid cache with one directional light and one bounce, fed by the global distance field. It has no reflections.
+Unreal still uses the older two-grid cache with one directional light and one bounce, fed by the global distance field. It has no reflections. In the palace below, Fumen in Unreal 5.9 is further from the reference than Lumen in every view: 0.039 / 0.026 / 0.079 / 0.024 against 0.025 / 0.016 / 0.034 / 0.018 for Lumen Epic.
 
 ## Installation
 
@@ -135,7 +135,7 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 | Checks Per Frame | 256 | Objects checked for changes per frame; moving ones are checked every frame |
 | Albedo Pass / Scale | On / 0.5 | Godot, on `FumenGeometry`. Off flattens textures in bounce light. Scale 1 gives sharper texture edges in the shade for about 1.3 ms |
 | Occlude Ambient | On | Unity. Replaces the engine's ambient light with the same light blocked by walls |
-| World Steps, Voxel Decay, Shadow Steps, Voxel Albedo | 48, 0.97, 16, 0.5 | Unreal only |
+| World Steps, Voxel Decay, Shadow Steps, Voxel Albedo | 48, 0.97, 32, 0.5 | Unreal only |
 
 At the defaults the grids reach 128 m from the camera and use about 120 MB of video memory per camera in Godot and Unity. Memory grows with the cube of the voxel resolution.
 

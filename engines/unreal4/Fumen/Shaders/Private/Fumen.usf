@@ -2,6 +2,7 @@
 // uv is viewport uv: 0..1 over the view rect, y down. Scene textures are addressed through BufferUV().
 #include "/Engine/Private/Common.ush"
 #include "/Engine/Private/DistanceFieldLightingShared.ush"
+#include "/Engine/Private/ReflectionEnvironmentShared.ush"
 #include "/Engine/Private/GlobalDistanceFieldShared.ush"
 
 float4 FumenParams;       // intensity, aoStrength, maxDistance, thickness
@@ -108,6 +109,29 @@ float Fumen_GeometryCoverage(int3 v)
 
 #include "Core/fumen_voxel_light.ush"
 
+// Sun visibility through the whole distance field. Marching the voxel window instead would stop a few meters away,
+// and sunlight would come through any roof higher than that.
+float SunVisibility(float3 p, float3 toLight, float voxelSize, int steps)
+{
+    float t = 0;
+    for (int k = 0; k < steps && t < 20000; k++)
+    {
+        float d = GetDistanceToNearestSurfaceGlobal(p + toLight * t);
+        if (d < voxelSize * 0.25) return 0;
+        t += max(d, voxelSize * 0.5);
+    }
+    return 1;
+}
+
+// How open the space in front of a surface is, 0..1. Keeps full sky light out of covered rooms.
+float SkyVisibility(float3 p, float3 normal)
+{
+    float open = 1;
+    for (float h = 100; h <= 800; h *= 2)
+        open = min(open, saturate(GetDistanceToNearestSurfaceGlobal(p + normal * h) / h));
+    return open;
+}
+
 // ---- Kernels ----
 [numthreads(4, 4, 4)]
 void VoxelUpdateCS(uint3 id : SV_DispatchThreadID)
@@ -142,13 +166,15 @@ void VoxelLightCS(uint3 id : SV_DispatchThreadID)
     float coverage = Fumen_GeometryCoverage(v);
     if (coverage <= 0) return;
 
-    float3 g = GetDistanceFieldGradientGlobal(VoxelCenterWorld(v));
+    float3 center = VoxelCenterWorld(v);
+    float3 g = GetDistanceFieldGradientGlobal(center);
     float3 normal = dot(g, g) > 0 ? normalize(g) : float3(0, 0, 1);
     float3 toLight = View.DirectionalLightDirection;
-    // Unreal Lambert is albedo / PI * illuminance; scene color is pre-exposed, so the cache must be too.
-    float3 sun = View.DirectionalLightColor.rgb * (View.PreExposure / PI);
-    float3 ambient = View.SkyLightColor.rgb * View.PreExposure;
-    float shadow = Fumen_VoxelShadow(v, toLight, (int)FumenLightParams.y);
+    // The view's sun color is already divided by PI. Its sky color is only a tint, so it needs the sky's own light.
+    // Scene color is pre-exposed, so the cache must be too.
+    float3 sun = View.DirectionalLightColor.rgb * View.PreExposure;
+    float3 ambient = GetSkySHDiffuse(normal) * View.SkyLightColor.rgb * (View.PreExposure * SkyVisibility(center, normal));
+    float shadow = SunVisibility(center + normal * FumenVoxelParams.x, toLight, FumenVoxelParams.x, (int)FumenLightParams.y);
     FumenOutputVoxels[id] = Fumen_VoxelLight(FumenOutputVoxels[id], float4(FumenLightParams.xxx, coverage), normal, shadow, toLight, sun, ambient);
 }
 
