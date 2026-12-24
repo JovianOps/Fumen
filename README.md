@@ -4,7 +4,7 @@ Fumen is real-time global illumination and reflections for Unity, Unreal Engine,
 
 ![The benchmark palace from four views: path-traced reference, Fumen in Godot and Unreal, Lumen Epic and Lumen High, with the error of each](demo/fumen_vs_lumen.jpg)
 
-In this scene Fumen is closer to the path-traced reference than Lumen in all four views. See [how it was measured](#benchmark-scene).
+In this scene Fumen is closer to the path-traced reference than Lumen in all four views. See [how it was measured](#benchmark-scene). In the second scene, a dark hall lit mostly by fire, [Lumen is closer](#valhalla).
 
 The rendering logic is shared in `core/`. Engine adapters provide texture access, projection and depth handling, and engine-specific scene data.
 
@@ -112,7 +112,22 @@ Average error in the shaded parts of the picture against a path-traced render of
 
 The picture at the top shows these views side by side. Fumen and Lumen had 800 frames to settle in each view, SDFGI 220. After 220 frames Fumen's courtyard is at 0.025, level with Lumen Epic. Unreal shows a few small holes in the floor, made by Nanite; leaving those areas out does not change the order. This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
 
-To run this comparison yourself, open `demo/unreal/Run.bat`. It needs Unreal Engine 5.9 and Visual Studio with the C++ game tools. It builds the project, shows the palace with no GI, Fumen, Lumen High and Lumen Epic from all four views, and ends with a table of error and GPU time. The run takes about five minutes; the first start takes longer. Pictures and `results.csv` are written to `demo/unreal/Saved/Results`. Each mode gets 800 frames to warm up and 240 more per view, so numbers differ slightly from the table above.
+To run this comparison yourself, open `demo/unreal/Run.bat`. It needs Unreal Engine 5.9 and Visual Studio with the C++ game tools. It builds the project, shows a scene with no GI, Fumen, Lumen High and Lumen Epic from all four views, and ends with a table of error and GPU time. The run takes about five minutes; the first start takes longer. Pictures and `results.csv` are written to `demo/unreal/Saved/Results`. `Run.bat` shows Valhalla, `RunPalace.bat` the palace. Each mode gets 800 frames to warm up and 240 more per view, so numbers differ slightly from the table above.
+
+### Valhalla
+
+![Valhalla from four views: Fumen, Lumen High, Lumen Epic and the path-traced reference](demo/valhalla.jpg)
+
+A timber hall with carved pillars, dragon beams, a roof of golden shields and a feast, 8 million triangles, built by `demo/make_valhalla.py`. The light comes from fires, which are only glowing meshes, and from the sun through the smoke opening. Unreal 5.9, GTX 1650, 1920x1080:
+
+| Average of four views | Error | GPU time per frame |
+|---|---:|---:|
+| No GI | 0.034 | 18.6 ms |
+| Fumen | 0.022 | 26.5 ms |
+| Lumen High | 0.016 | 27.2 ms |
+| Lumen Epic | 0.012 | 39.7 ms |
+
+Lumen wins this scene in every view. Fumen is too bright away from the fires, too weak right beside them, and loses carving detail.
 
 Known weak spots: on walls more than about 13 m from the camera, which use the coarse grids, thin walls let a little light through, and distant upper floors come out slightly red. A larger Voxel Size moves that distance out and loses detail nearby.
 

@@ -1,4 +1,4 @@
-// Fumen against Lumen in the benchmark palace: four views, GPU time, and error against a path-traced picture.
+// Fumen against Lumen in a heavy scene, Valhalla or with -palace the palace: four views, GPU time, and error against a path-traced picture.
 #include "AssetCompilingManager.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -38,9 +38,14 @@ namespace
 constexpr int32 Views = 4, Modes = 4, Prepare = 60, Settle = 240, Measure = 100;
 constexpr int32 WarmUp = 800; // after a change of mode. Lumen High needs several hundred frames to reach its full brightness.
 constexpr int32 ScoreW = 640, ScoreH = 360;
-const TCHAR* ViewNames[Views] = { TEXT("Courtyard"), TEXT("Lower gallery"), TEXT("Statues"), TEXT("Upper gallery") };
-// Eye and target in the palace's own metres, y up.
-const double Cameras[Views][6] = { {0,1.8,12.5, 0,4,-4}, {-11.6,1.8,14.5, -11.9,2.2,-10}, {-3.4,1.7,-6, -7.5,2.2,-9.6}, {12,8,-13.5, 5,6.5,6} };
+struct FScene { const TCHAR* Name; const TCHAR* Views[Views]; };
+const FScene& Scene()
+{
+	static const FScene Valhalla = { TEXT("Valhalla"), { TEXT("Feast hall"), TEXT("Side aisle"), TEXT("Odin's throne"), TEXT("Dragon beam") } };
+	static const FScene Palace = { TEXT("Palace"), { TEXT("Courtyard"), TEXT("Lower gallery"), TEXT("Statues"), TEXT("Upper gallery") } };
+	static const bool bPalace = FParse::Param(FCommandLine::Get(), TEXT("palace"));
+	return bPalace ? Palace : Valhalla;
+}
 struct FMode { const TCHAR* Name; FKey Key; int32 Fumen, Lumen, Quality; };
 const FMode& Mode(int32 i)
 {
@@ -57,6 +62,7 @@ class FFumenBenchmark : public IModuleInterface
 	int32 Frame = 0, CurrentMode = 0, CurrentView = 0;
 	TArray<float> Times;
 	float Gpu[Modes][Views] = {}, Error[Modes][Views] = {};
+	double Cameras[Views][6] = {}; // eye and target in the scene's own metres, y up
 	TArray<FVector3f> Reference[Views];
 	TWeakObjectPtr<ACameraActor> Camera;
 	TSharedPtr<STextBlock> Text;
@@ -64,7 +70,7 @@ class FFumenBenchmark : public IModuleInterface
 	bool bShotDone = false, bQuit = false;
 	FTSTicker::FDelegateHandle Ticker;
 
-	static FString Folder(const TCHAR* Name) { return FPaths::ProjectDir() / Name; }
+	static FString References() { return FPaths::ProjectDir() / TEXT("Reference") / Scene().Name; }
 	static UWorld* World()
 	{
 		for (const FWorldContext& C : GEngine->GetWorldContexts())
@@ -80,15 +86,17 @@ class FFumenBenchmark : public IModuleInterface
 	}
 	virtual void ShutdownModule() override { FTSTicker::RemoveTicker(Ticker); }
 
-	bool BuildPalace(UWorld* W)
+	bool BuildScene(UWorld* W)
 	{
 		FString Json; TSharedPtr<FJsonObject> Layout;
-		if (!FFileHelper::LoadFileToString(Json, *(Folder(TEXT("Reference")) / TEXT("layout.json"))) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Layout)) return false;
+		if (!FFileHelper::LoadFileToString(Json, *(References() / TEXT("layout.json"))) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Layout)) return false;
+		const TArray<TSharedPtr<FJsonValue>>& Eyes = Layout->GetArrayField(TEXT("cameras")); if (Eyes.Num() != Views) return false;
+		for (int32 v = 0; v < Views; v++) for (int32 k = 0; k < 6; k++) Cameras[v][k] = Eyes[v]->AsArray()[k / 3]->AsArray()[k % 3]->AsNumber();
 		for (const TSharedPtr<FJsonValue>& Value : Layout->GetArrayField(TEXT("items")))
 		{
 			const TArray<TSharedPtr<FJsonValue>>& I = Value->AsArray(); const FString Part = I[0]->AsString(), Skin = I[1]->AsString();
-			UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/Palace/%s/StaticMeshes/%s.%s"), *Part, *Part, *Part));
-			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/Palace/M_%s.M_%s"), *Skin, *Skin));
+			UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/%s/%s/StaticMeshes/%s.%s"), Scene().Name, *Part, *Part, *Part));
+			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/%s/M_%s.M_%s"), Scene().Name, *Skin, *Skin));
 			if (!Mesh || !Material) return false;
 			AStaticMeshActor* A = W->SpawnActor<AStaticMeshActor>(ToUnreal(I[2]->AsNumber(), I[3]->AsNumber(), I[4]->AsNumber()), FRotator(0, -I[5]->AsNumber(), 0));
 			UStaticMeshComponent* M = A->GetStaticMeshComponent(); M->SetMobility(EComponentMobility::Movable); M->SetStaticMesh(Mesh);
@@ -113,7 +121,7 @@ class FFumenBenchmark : public IModuleInterface
 
 		for (int32 v = 0; v < Views; v++)
 		{
-			FImage Image; if (!FImageUtils::LoadImage(*(Folder(TEXT("Reference")) / FString::Printf(TEXT("view_%d.png"), v + 1)), Image)) return false;
+			FImage Image; if (!FImageUtils::LoadImage(*(References() / FString::Printf(TEXT("view_%d.png"), v + 1)), Image)) return false;
 			Image.ChangeFormat(ERawImageFormat::BGRA8, EGammaSpace::sRGB); if (Image.SizeX != ScoreW || Image.SizeY != ScoreH) return false;
 			Reference[v] = Shrink(Image.SizeX, Image.SizeY, Image.AsBGRA8());
 		}
@@ -181,12 +189,12 @@ class FFumenBenchmark : public IModuleInterface
 			else UE_LOG(LogFumenBenchmark, Error, TEXT("The picture is %d x %d, not 1920 x 1080, so it has no error score."), W, H);
 			TArray<FColor> Opaque = Pixels; for (FColor& c : Opaque) c.A = 255;
 			TArray64<uint8> Png; FImageUtils::PNGCompressImageArray(W, H, Opaque, Png);
-			FFileHelper::SaveArrayToFile(Png, *(Results() / FString::Printf(TEXT("%s, %s.png"), ViewNames[CurrentView], Mode(CurrentMode).Name)));
+			FFileHelper::SaveArrayToFile(Png, *(Results() / FString::Printf(TEXT("%s, %s.png"), Scene().Views[CurrentView], Mode(CurrentMode).Name)));
 			bShotDone = true;
 		});
 		FScreenshotRequest::RequestScreenshot(TEXT("unused"), false, false);
 	}
-	static FString Results() { return FPaths::ProjectSavedDir() / TEXT("Results"); }
+	static FString Results() { return FPaths::ProjectSavedDir() / TEXT("Results") / Scene().Name; }
 
 	FString Table() const
 	{
@@ -196,8 +204,8 @@ class FFumenBenchmark : public IModuleInterface
 			for (int32 v = 0; v < Views; v++) { S += FString::Printf(TEXT("%15s"), V[v] > 0 ? *(bError ? FString::Printf(TEXT("%.3f"), V[v]) : FString::Printf(TEXT("%.1f"), V[v])) : TEXT("-")); Sum += V[v]; }
 			return S + FString::Printf(TEXT("%12s\n"), *(bError ? FString::Printf(TEXT("%.3f"), Sum / Views) : FString::Printf(TEXT("%.1f"), Sum / Views)));
 		};
-		FString Head = FString::Printf(TEXT("%-16s"), TEXT("")); for (const TCHAR* N : ViewNames) Head += FString::Printf(TEXT("%15s"), N); Head += FString::Printf(TEXT("%12s\n"), TEXT("Average"));
-		FString S = FString::Printf(TEXT("%s, 1920 x 1080\n\nError against the path-traced picture, lower is better\n%s"), *GRHIAdapterName, *Head);
+		FString Head = FString::Printf(TEXT("%-16s"), TEXT("")); for (const TCHAR* N : Scene().Views) Head += FString::Printf(TEXT("%15s"), N); Head += FString::Printf(TEXT("%12s\n"), TEXT("Average"));
+		FString S = FString::Printf(TEXT("%s, %s, 1920 x 1080\n\nError against the path-traced picture, lower is better\n%s"), Scene().Name, *GRHIAdapterName, *Head);
 		for (int32 m = 0; m < Modes; m++) S += Row(Mode(m).Name, Error[m], true);
 		S += FString::Printf(TEXT("\nGPU time per frame in ms, lower is better\n%s"), *Head);
 		for (int32 m = 0; m < Modes; m++) S += Row(Mode(m).Name, Gpu[m], false);
@@ -206,12 +214,12 @@ class FFumenBenchmark : public IModuleInterface
 	void Finish()
 	{
 		FString Csv = TEXT("view,mode,error,gpu_ms\n");
-		for (int32 v = 0; v < Views; v++) for (int32 m = 0; m < Modes; m++) Csv += FString::Printf(TEXT("%s,%s,%.4f,%.2f\n"), ViewNames[v], Mode(m).Name, Error[m][v], Gpu[m][v]);
+		for (int32 v = 0; v < Views; v++) for (int32 m = 0; m < Modes; m++) Csv += FString::Printf(TEXT("%s,%s,%.4f,%.2f\n"), Scene().Views[v], Mode(m).Name, Error[m][v], Gpu[m][v]);
 		FFileHelper::SaveStringToFile(Csv, *(Results() / TEXT("results.csv")));
 		UE_LOG(LogFumenBenchmark, Display, TEXT("Finished\n%s"), *Table());
 		Run(TEXT("r.VSync 1")); SetMode(1); SetView(0); Go(EStage::Free); Say(Table() + FreeKeys());
 	}
-	static FString FreeKeys() { return TEXT("\nPictures and results.csv are in Saved/Results.\n1 to 4 view   F Fumen   H Lumen High   E Lumen Epic   O no GI   Tab table   B run again   Esc quit"); }
+	static FString FreeKeys() { return FString::Printf(TEXT("\nPictures and results.csv are in Saved/Results/%s."), Scene().Name) + TEXT("\n1 to 4 view   F Fumen   H Lumen High   E Lumen Epic   O no GI   Tab table   B run again   Esc quit"); }
 	void Begin()
 	{
 		Run(TEXT("r.VSync 0")); Run(TEXT("t.MaxFPS 0")); Run(TEXT("r.ScreenPercentage 100")); Run(TEXT("ShowFlag.ToneCurve 0"));
@@ -224,12 +232,12 @@ class FFumenBenchmark : public IModuleInterface
 		if (!Player || !GEngine->GameViewport) return true;
 		if (Stage != EStage::Start && Player->WasInputKeyJustPressed(EKeys::Escape)) { FPlatformMisc::RequestExit(false); return false; }
 		Frame++;
-		const FString Label = FString::Printf(TEXT("%s, %s   (%d of %d)   Esc quit"), Mode(CurrentMode).Name, ViewNames[CurrentView], CurrentMode * Views + CurrentView + 1, Modes * Views);
+		const FString Label = FString::Printf(TEXT("%s, %s   (%d of %d)   Esc quit"), Mode(CurrentMode).Name, Scene().Views[CurrentView], CurrentMode * Views + CurrentView + 1, Modes * Views);
 		switch (Stage)
 		{
 		case EStage::Start:
 			ShowTexts();
-			if (!BuildPalace(W)) { Say(TEXT("The palace files are missing. Copy the whole demo/unreal folder again.")); UE_LOG(LogFumenBenchmark, Error, TEXT("Palace files missing")); return false; }
+			if (!BuildScene(W)) { Say(TEXT("The scene files are missing. Copy the whole demo/unreal folder again.")); UE_LOG(LogFumenBenchmark, Error, TEXT("Scene files missing")); return false; }
 			Begin(); break;
 		case EStage::Prepare: // show every mode once so its shaders are ready before anything is timed
 		{
@@ -263,7 +271,7 @@ class FFumenBenchmark : public IModuleInterface
 			if (Frame == 30 && bQuit) FPlatformMisc::RequestExit(false);
 			for (int32 v = 0; v < Views; v++) if (Player->WasInputKeyJustPressed(Numbers[v])) { SetView(v); bChanged = true; }
 			for (int32 m = 0; m < Modes; m++) if (Player->WasInputKeyJustPressed(Mode(m).Key)) { SetMode(m); bChanged = true; }
-			if (bChanged) Say(FString::Printf(TEXT("%s, %s\nerror %.3f, GPU %.1f ms\n"), Mode(CurrentMode).Name, ViewNames[CurrentView], Error[CurrentMode][CurrentView], Gpu[CurrentMode][CurrentView]) + TEXT("Tab table"));
+			if (bChanged) Say(FString::Printf(TEXT("%s, %s\nerror %.3f, GPU %.1f ms\n"), Mode(CurrentMode).Name, Scene().Views[CurrentView], Error[CurrentMode][CurrentView], Gpu[CurrentMode][CurrentView]) + TEXT("Tab table"));
 			if (Player->WasInputKeyJustPressed(EKeys::Tab)) Say(Table() + FreeKeys());
 			if (Player->WasInputKeyJustPressed(EKeys::B)) Begin();
 			break;
