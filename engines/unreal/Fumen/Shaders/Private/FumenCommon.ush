@@ -1,0 +1,69 @@
+// Unreal adapter: frame data and surface cache access shared by Fumen's kernels.
+// Cached surfaces are in stable world space (cm) and hold radiance without pre-exposure.
+#pragma once
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/ReflectionEnvironmentShared.ush"
+
+#define FUMEN_CASCADES 3 // must match FFumenViewExtension
+#define FUMEN_INSTANCE 4 // float4 per instance: world rows 0-2; guessed albedo, (1 + material * 2 + two-sided) * winding sign
+#define FUMEN_MATERIALS 4096
+
+float4 FumenParams;       // intensity, aoStrength, maxDistance, thickness
+float4 FumenParams2;      // rays, steps, frames remembered, roughest traced reflection (0 = off)
+float4 FumenTexel;        // 1/traceSize, traceSize
+float4 FumenMisc;         // frame, history valid, surface cache on, exposure change since last frame
+float4 FumenScene;        // voxels per axis, faces relit per cascade per frame, bounce rays, local lights
+float4 FumenCascade[FUMEN_CASCADES]; // window min (voxels), voxel size
+int4 FumenOrigin;         // window min of the cascade being built, cascade
+int4 FumenPrevOrigin;     // its previous window; w: Distance axis, List reset, ConeBuild mip, Light how settled 0..255
+float3 FumenPreViewTranslation;
+
+#include "Core/fumen_lang.ush"
+#include "Core/fumen_voxel.ush"
+#include "Core/fumen_surface_pack.ush"
+
+// All cascades share one texture: x = texel.x + cascade * n, z = texel.z + face * n.
+Texture3D<int> FumenFaces;
+#ifdef FUMEN_WRITE_RADIANCE
+RWTexture3D<int> FumenRadianceRW;
+#define FUMEN_RADIANCE FumenRadianceRW
+#else
+Texture3D<int> FumenRadiance;
+#define FUMEN_RADIANCE FumenRadiance
+#endif
+Texture3D<uint> FumenDistance;
+StructuredBuffer<float4> FumenInstances;
+StructuredBuffer<float4> FumenMaterials; // 2 per material, measured on screen: albedo, how much was seen; emission
+TextureCube FumenSky;
+SamplerState FumenSkySampler;
+float4 FumenSkyColor; // rgb, w = last mip
+
+int Fumen_Resolution() { return (int)FumenScene.x; }
+int3 Fumen_CascadeOrigin(int c) { return (int3)FumenCascade[c].xyz; }
+float Fumen_CascadeSize(int c) { return FumenCascade[c].w; }
+int3 Fumen_FaceTexel(int3 t, int c, int face)
+{
+    int n = Fumen_Resolution();
+    return int3(t.x + c * n, t.y, t.z + face * n);
+}
+int Fumen_LoadDistance(int3 t, int c) { return (int)FumenDistance[Fumen_FaceTexel(t, c, 0)]; }
+int Fumen_LoadFace(int3 t, int c, int face) { return FumenFaces[Fumen_FaceTexel(t, c, face)]; }
+int Fumen_LoadRadiance(int3 t, int c, int face) { return FUMEN_RADIANCE[Fumen_FaceTexel(t, c, face)]; }
+
+static float s_skyRoughness = 0.5; // one bounce ray stands for a wide angle; reflections set their own
+float3 Fumen_Sky(float3 d)
+{
+    return FumenSky.SampleLevel(FumenSkySampler, d, ComputeReflectionCaptureMipFromRoughness(s_skyRoughness, FumenSkyColor.w)).rgb * FumenSkyColor.rgb;
+}
+
+int InstanceFlags(int instance) { return (int)abs(FumenInstances[instance * FUMEN_INSTANCE + 3].w) - 1; }
+bool InstanceTwoSided(int instance) { return (InstanceFlags(instance) & 1) != 0; }
+int MaterialOf(int instance) { return min(InstanceFlags(instance) >> 1, FUMEN_MATERIALS - 1); } // the last one is never measured
+float3 InstanceAlbedo(int instance)
+{
+    float4 seen = FumenMaterials[MaterialOf(instance) * 2];
+    return seen.a > 0 ? seen.rgb : FumenInstances[instance * FUMEN_INSTANCE + 3].rgb;
+}
+float3 InstanceEmission(int instance) { return FumenMaterials[MaterialOf(instance) * 2 + 1].rgb; }
+
+#include "Core/fumen_surface.ush"

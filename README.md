@@ -16,7 +16,7 @@ The rendering logic is shared in `core/`. Engine adapters provide texture access
 
 ## Rendering steps
 
-Godot and Unity:
+Godot, Unity and Unreal Engine 5:
 
 1. **Voxelize.** Three nested camera-centered grids hold the scene, 64 voxels per axis each, with voxels of 0.125 m, 0.5 m and 2 m. A voxel stores up to six faces, one per direction, so the two sides of a thin wall never share light. Each face remembers where the surface lies inside its voxel, and rays hit that plane, not the voxel. Surfaces that fill only part of their voxel stop only that part of the rays, so a thin column or a railing neither blocks light like a wall nor vanishes. Only grids whose contents changed are rebuilt, at most one per frame.
 2. **Relight.** A fixed number of faces per frame is relit with the sun, up to 32 nearby lamps, emissive materials, the sky, and a bounce ray that reads the same cache. Light therefore bounces more than once, over several frames, and the cost does not grow with the scene.
@@ -24,9 +24,11 @@ Godot and Unity:
 4. **Trace bounce light.** One ray per pixel at half resolution: screen first, then an exact march through the voxels. The hit reads the filtered voxels with the width of a cone. Classic full cones were tried and leaked at wall edges; the exact ray does not.
 5. **Trace reflections.** The same for surfaces with roughness below 0.5. Rougher ones reuse the bounce light.
 6. **Accumulate and denoise.** Reprojected history is clamped to local color variance, then filtered using depth and normals. While no light or object changes, up to 128 frames are averaged, so still light stands still. A changed light resets this at once, a moved object partly.
-7. **Composite.** Bounce light is multiplied by each pixel's own base color, drawn in a small unlit pass.
+7. **Composite.** Bounce light is multiplied by each pixel's own base color. Unreal has it in the G-buffer, Godot and Unity draw it in a small unlit pass.
 
-Unreal still uses the older two-grid cache with one directional light and one bounce, fed by the global distance field. It has no reflections. In the palace below, Fumen in Unreal 5.9 is further from the reference than Lumen in every view: 0.039 / 0.026 / 0.079 / 0.024 against 0.025 / 0.016 / 0.034 / 0.018 for Lumen Epic.
+Unreal has no cheap way to ask a material for its color, so the plugin measures the average base color and glow of every material while the camera sees it. Until then it guesses from the material's color parameter, or uses gray.
+
+The Unreal 4.27 plugin still uses an older cache with two grids, one directional light, one bounce and no reflections, fed by the global distance field.
 
 ## Installation
 
@@ -42,11 +44,11 @@ Requires Unity 6000.0+, URP 17, and RenderGraph. Tested on 6000.3 with D3D12.
 
 ### Unreal Engine
 
-Requires Unreal Engine 5.3+, deferred shading, and Substrate disabled.
+Tested on Unreal Engine 5.9 with D3D12; older versions are untested and may need code changes. Requires deferred shading, and Substrate disabled.
 
 1. Copy `engines/unreal/Fumen` to `<Project>/Plugins/Fumen` and rebuild.
-2. Set Project Settings → Global Illumination to **None** to avoid counting GI twice.
-3. Enable **Generate Mesh Distance Fields**. The mesh voxelization pass also needs a system that builds the global distance field, such as DFAO (`r.DistanceFieldAO 1`).
+2. Set Project Settings → Dynamic Global Illumination Method and Reflection Method to **None** to avoid counting light twice.
+3. Use movable lights. Static lights are skipped, because their bounce light is already in the lightmaps.
 4. Use the `r.Fumen.*` console variables in `FumenViewExtension.cpp` to configure Fumen.
 
 ### Unreal Engine 4.27
@@ -95,13 +97,13 @@ About 2 ms of every column is the 8192 sun shadow map and SMAA.
 
 Average error in the shaded parts of the picture against a path-traced render of the same scene (Blender Cycles, linear color, sky left out, lower is better). Lumen ran in Unreal 5.9 with the same models, materials, sun, sky and cameras, software ray tracing, at 1080p on the same card:
 
-| | Fumen | Lumen, Epic | Lumen, High | SDFGI |
-|---|---:|---:|---:|---:|
-| Courtyard | 0.023 | 0.025 | 0.031 | 0.060 |
-| Lower gallery | 0.012 | 0.016 | 0.021 | 0.038 |
-| Statues | 0.025 | 0.034 | 0.046 | 0.074 |
-| Upper gallery | 0.010 | 0.018 | 0.023 | 0.034 |
-| Cost over no GI | 9 ms | 20 ms | 8 ms | 4 ms |
+| | Fumen, Godot | Fumen, Unreal | Lumen, Epic | Lumen, High | SDFGI |
+|---|---:|---:|---:|---:|---:|
+| Courtyard | 0.023 | 0.021 | 0.025 | 0.031 | 0.060 |
+| Lower gallery | 0.012 | 0.012 | 0.016 | 0.021 | 0.038 |
+| Statues | 0.025 | 0.028 | 0.034 | 0.046 | 0.074 |
+| Upper gallery | 0.010 | 0.010 | 0.018 | 0.023 | 0.034 |
+| Cost over no GI | 9 ms | 7 ms | 19 ms | 8 ms | 4 ms |
 
 [Side by side picture](demo/fumen_vs_lumen.jpg). Fumen and Lumen had 800 frames to settle in each view, SDFGI 220. After 220 frames Fumen's courtyard is at 0.025, level with Lumen Epic. Unreal shows a few small holes in the floor, made by Nanite; leaving those areas out does not change the order. This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
 
@@ -114,30 +116,29 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 | Setting | Default | Notes |
 |---|---:|---|
 | Intensity | 1 | Bounce light strength |
-| AO Strength | 0 (Unreal 0.3) | Extra darkening near screen-space ray hits |
-| Rays Per Pixel | 1 (Unreal 2) | 2 is smoother in motion and costs about half as much again |
+| AO Strength | 0 | Extra darkening near screen-space ray hits |
+| Rays Per Pixel | 1 | 2 is smoother in motion and costs about half as much again |
 | Steps | 16 | Screen-space steps per ray |
 | Max Distance | 3 m / 300 cm | Screen-space ray length |
 | Thickness | 0.3 m / 30 cm | Depth tolerance for screen-space hits |
 | Half Resolution | On | Trace at half the camera resolution |
 | Temporal Blend | 0.1 | Weight of the current frame while light changes; lower values can increase ghosting |
 | Denoise Radius | 1.5 | Radius in trace pixels; each further pass doubles it; 0 disables denoising |
-| Denoise Passes | 3 | Godot and Unity |
+| Denoise Passes | 3 | |
 | World Fallback | On | Continue missed rays through the voxel cache |
 | Voxel Resolution | 64 | Voxels per axis in each grid |
-| Voxel Size | 0.125 m / 25 cm | Finest grid; each further grid uses 4x larger voxels |
+| Voxel Size | 0.125 m / 12.5 cm | Finest grid; each further grid uses 4x larger voxels |
 | Surface Updates | 8192 | Faces relit per grid per frame; lower is cheaper and reacts more slowly |
 | Bounce Rays | 1 | Rays per relit face |
-| Reflections | On | Godot and Unity |
+| Reflections | On | |
 | Reflection Max Roughness | 0.5 | Rougher surfaces reuse the bounce light |
-| Max Triangles | 2,000,000 (Unity 500,000) | Godot and Unity |
+| Max Triangles | 2,000,000 (Unity, Unreal 500,000) | Counts every copy of a mesh |
 | LOD Error | 0.05 m | Godot. The voxels read simplified meshes that stray at most this far |
 | Checks Per Frame | 256 | Objects checked for changes per frame; moving ones are checked every frame |
 | Albedo Pass / Scale | On / 0.5 | Godot, on `FumenGeometry`. Off flattens textures in bounce light. Scale 1 gives sharper texture edges in the shade for about 1.3 ms |
 | Occlude Ambient | On | Unity. Replaces the engine's ambient light with the same light blocked by walls |
-| World Steps, Voxel Decay, Shadow Steps, Voxel Albedo | 48, 0.97, 32, 0.5 | Unreal only |
 
-At the defaults the grids reach 128 m from the camera and use about 120 MB of video memory per camera in Godot and Unity. Memory grows with the cube of the voxel resolution.
+At the defaults the grids reach 128 m from the camera and use about 120 MB of video memory per camera in all three engines. Memory grows with the cube of the voxel resolution.
 
 ### Cost
 
@@ -176,12 +177,12 @@ The check verifies the generated engine copies and enforces the shared shader-la
 - Changes in light take around 40 frames to settle in a room and 80 to 150 in the palace demo.
 - A lamp that flickers all the time keeps the averaging short, so bounce light is noisier while it does.
 - Off-screen surfaces use one average color per material. Metals are treated as diffuse there.
-- Skinned meshes, terrain, multimeshes and particles receive light but do not bounce it off screen.
-- Only the brightest or main directional light and the 32 nearest lamps feed the cache. Area lights are ignored.
+- Skinned meshes, terrain, multimeshes and particles receive light but do not bounce it off screen. Instanced static meshes do bounce it in Unreal 5.
+- Only the brightest or main directional light and the 32 nearest lamps feed the cache. Area lights are ignored in Godot and Unity.
 - Godot: the color pass draws opaque objects a second time, for one viewport. Unity draws them a second time for every camera.
 - Direct light and its shadows come from the engine. URP has no light size, so its shadow edges are equally sharp at every distance.
 - Unity needs D3D, Vulkan, Metal or a console; OpenGL and WebGL are not supported.
-- Unreal uses camera reprojection without per-object motion vectors, and runs after translucency.
+- Unreal: runs after translucency, so glass and particles in front of a surface are lit like that surface. Nanite meshes enter the voxels as their simpler fallback mesh. In a closed dark room, a very faint glow stays in the corners for several hundred frames after a glowing object is removed. Unreal 4.27 uses camera reprojection without per-object motion vectors.
 - A Godot `FumenEffect` stores one history per effect, so viewports should not share one.
 - XR and multiview are not supported.
 
