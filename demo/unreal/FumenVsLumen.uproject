@@ -1,0 +1,10 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.9",
+	"Description": "Fumen against Lumen in the same palace. Runs the benchmark and nothing else.",
+	"AdditionalPluginDirectories": [ "../../engines/unreal" ],
+	"Plugins": [
+		{ "Name": "Fumen", "Enabled": true },
+		{ "Name": "FumenBenchmark", "Enabled": true }
+	]
+}

@@ -1,0 +1,8 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Fumen Benchmark",
+	"CanContainContent": false,
+	"Modules": [ { "Name": "FumenBenchmark", "Type": "Runtime", "LoadingPhase": "Default" } ]
+}

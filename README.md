@@ -16,6 +16,7 @@ The rendering logic is shared in `core/`. Engine adapters provide texture access
 | `engines/unreal4/Fumen/` | Unreal Engine 4.27 plugin |
 | `engines/godot/addons/fumen/` | Godot 4.3+ compositor effect |
 | `demo/` | Detailed benchmark scene, playable in Godot |
+| `demo/unreal/` | Benchmark only: Fumen against Lumen in Unreal 5.9 |
 | `tools/sync_core.py` | Copies shared headers into each engine package and checks for stale copies |
 
 ## Rendering steps
@@ -110,6 +111,8 @@ Average error in the shaded parts of the picture against a path-traced render of
 | Cost over no GI | 9 ms | 7 ms | 19 ms | 8 ms | 4 ms |
 
 The picture at the top shows these views side by side. Fumen and Lumen had 800 frames to settle in each view, SDFGI 220. After 220 frames Fumen's courtyard is at 0.025, level with Lumen Epic. Unreal shows a few small holes in the floor, made by Nanite; leaving those areas out does not change the order. This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
+
+To run this comparison yourself, open `demo/unreal/Run.bat`. It needs Unreal Engine 5.9 and Visual Studio with the C++ game tools. It builds the project, shows the palace with no GI, Fumen, Lumen High and Lumen Epic from all four views, and ends with a table of error and GPU time. The run takes about five minutes; the first start takes longer. Pictures and `results.csv` are written to `demo/unreal/Saved/Results`. Each mode gets 800 frames to warm up and 240 more per view, so numbers differ slightly from the table above.
 
 Known weak spots: on walls more than about 13 m from the camera, which use the coarse grids, thin walls let a little light through, and distant upper floors come out slightly red. A larger Voxel Size moves that distance out and loses detail nearby.
 
