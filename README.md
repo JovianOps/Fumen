@@ -2,6 +2,10 @@
 
 Fumen is real-time global illumination and reflections for Unity, Unreal Engine, and Godot. Rays march against the depth buffer first, then continue through a lit voxel version of the scene around the camera, so light arrives from surfaces, lamps and sky the camera cannot see. It does not require lightmap baking.
 
+![The benchmark palace from four views: path-traced reference, Fumen in Godot and Unreal, Lumen Epic and Lumen High, with the error of each](demo/fumen_vs_lumen.jpg)
+
+In this scene Fumen is closer to the path-traced reference than Lumen in all four views. See [how it was measured](#benchmark-scene).
+
 The rendering logic is shared in `core/`. Engine adapters provide texture access, projection and depth handling, and engine-specific scene data.
 
 | Path | Contents |
@@ -105,7 +109,7 @@ Average error in the shaded parts of the picture against a path-traced render of
 | Upper gallery | 0.010 | 0.010 | 0.018 | 0.023 | 0.034 |
 | Cost over no GI | 9 ms | 7 ms | 19 ms | 8 ms | 4 ms |
 
-[Side by side picture](demo/fumen_vs_lumen.jpg). Fumen and Lumen had 800 frames to settle in each view, SDFGI 220. After 220 frames Fumen's courtyard is at 0.025, level with Lumen Epic. Unreal shows a few small holes in the floor, made by Nanite; leaving those areas out does not change the order. This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
+The picture at the top shows these views side by side. Fumen and Lumen had 800 frames to settle in each view, SDFGI 220. After 220 frames Fumen's courtyard is at 0.025, level with Lumen Epic. Unreal shows a few small holes in the floor, made by Nanite; leaving those areas out does not change the order. This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
 
 Known weak spots: on walls more than about 13 m from the camera, which use the coarse grids, thin walls let a little light through, and distant upper floors come out slightly red. A larger Voxel Size moves that distance out and loses detail nearby.
 
