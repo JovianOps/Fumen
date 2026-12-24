@@ -48,6 +48,14 @@ float3 Fumen_SurfaceTraceFiltered(float3 pos, float3 n, float3 dir, float apertu
     if (c >= FUMEN_CASCADES) return Fumen_Sky(dir);
     float3 origin = pos + n * (Fumen_CascadeSize(c) * FUMEN_START_BIAS);
     FumenHit h = Fumen_SceneTrace(origin, dir, 1000000.0, c);
+    // Things thinner than a voxel or strongly curved do not fit their own voxels, so a ray can start inside them and
+    // see their dark side. A hit this close on the same object is that error, not a reflection.
+    float nearby = Fumen_CascadeSize(c) * 1.5;
+    if (h.hit && h.face >= 0 && h.t < nearby && Fumen_FaceInstance(Fumen_LoadFace(h.texel, h.cascade, h.face)) == Fumen_SurfaceInstance(pos, n))
+    {
+        origin += dir * nearby;
+        h = Fumen_SceneTrace(origin, dir, 1000000.0, c);
+    }
     return Fumen_HitFiltered(h, origin + dir * h.t, dir, aperture * h.t, jitter);
 }
 

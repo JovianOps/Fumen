@@ -27,8 +27,8 @@ void WriteFace(ivec3 texel, vec3 normal, float offset, float coverage)
     int n = int(frame.scene.x);
     int slice = texel.z + Fumen_FaceOf(normal) * n;
     // Max keeps the winner stable when several triangles share a voxel.
-    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, slice), Fumen_PackFace(instance, emissive, normal, offset));
-    imageAtomicAdd(coverage_img, ivec3(texel.xy, slice), int(coverage * float(FUMEN_COVERAGE_ONE) + 0.5));
+    imageAtomicMax(face_img, ivec3(texel.x + push.origin.w * n, texel.y, slice), Fumen_PackFace(instance, emissive, normal, offset, coverage));
+    imageAtomicAdd(coverage_img, ivec3(texel.xy, slice), int(coverage * float(FUMEN_COVERAGE_ONE) + fract(dot(normal, vec3(97.31)))));
 }
 
 void Fumen_WriteSurface(ivec3 texel, vec3 normal, float offset, float coverage)

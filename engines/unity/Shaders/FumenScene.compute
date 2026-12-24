@@ -39,7 +39,7 @@ void Clear(int3 id : SV_DispatchThreadID)
     _FumenDistanceRW[id] = FUMEN_DISTANCE_MAX;
     for (int f = 0; f < 6; f++)
     {
-        _FumenFacesRW[Fumen_FaceTexel(id, _FumenOrigin.w, f)] = 0;
+        _FumenFacesRW[Fumen_FaceTexel(id, _FumenOrigin.w, f)] = FUMEN_NO_FACE;
         _FumenCoverageRW[Fumen_FaceTexel(id, 0, f)] = 0;
     }
 }
@@ -52,8 +52,8 @@ void WriteFace(int3 texel, float3 normal, float offset, float coverage)
 {
     int face = Fumen_FaceOf(normal);
     // Max keeps the winner stable when several triangles share a voxel.
-    InterlockedMax(_FumenFacesRW[Fumen_FaceTexel(texel, _FumenOrigin.w, face)], Fumen_PackFace(s_instance, s_emissive, normal, offset));
-    InterlockedAdd(_FumenCoverageRW[Fumen_FaceTexel(texel, 0, face)], (int)(coverage * FUMEN_COVERAGE_ONE + 0.5));
+    InterlockedMax(_FumenFacesRW[Fumen_FaceTexel(texel, _FumenOrigin.w, face)], Fumen_PackFace(s_instance, s_emissive, normal, offset, coverage));
+    InterlockedAdd(_FumenCoverageRW[Fumen_FaceTexel(texel, 0, face)], (int)(coverage * FUMEN_COVERAGE_ONE + frac(dot(normal, 97.31))));
 }
 
 void Fumen_WriteSurface(int3 texel, float3 normal, float offset, float coverage)
@@ -115,12 +115,10 @@ void List(int3 id : SV_DispatchThreadID)
     {
         int3 t = Fumen_FaceTexel(id, c, f);
         int word = _FumenFacesRW[t];
-        bool used = Fumen_KeepFace(word, _FumenCoverageRW[Fumen_FaceTexel(id, 0, f)]);
-        if (word != 0 && !used)
-        {
-            _FumenFacesRW[t] = 0;
-            dropped = true;
-        }
+        int done = Fumen_FinishFace(word, f, _FumenCoverageRW[Fumen_FaceTexel(id, 0, f)]);
+        bool used = done != 0;
+        if (word != done) _FumenFacesRW[t] = done;
+        if (word != FUMEN_NO_FACE && !used) dropped = true;
         if (!used || !keep)
         {
             _FumenRadianceOut[t] = 0;
@@ -196,7 +194,7 @@ void Light(int3 id : SV_DispatchThreadID)
     int oldIndirect = _FumenIndirectRW[slot];
     int oldRadiance = _FumenRadianceRW[slot];
     float3 indirect = oldIndirect == 0 ? l.indirect : lerp(Fumen_UnpackRadiance(oldIndirect), l.indirect, max(max(0.2 * keep, 0.01), young));
-    float3 radiance = _FumenInstances[instance * 5 + 3].rgb * (l.direct + indirect) + _FumenInstances[instance * 5 + 4].rgb;
+    float3 radiance = Fumen_FaceRadiance(_FumenInstances[instance * 5 + 3].rgb, l.direct + indirect) + _FumenInstances[instance * 5 + 4].rgb;
     if (oldRadiance != 0) radiance = lerp(Fumen_UnpackRadiance(oldRadiance), radiance, max(max(0.5 * keep, 0.03), young));
     _FumenIndirectRW[slot] = Fumen_PackRadianceDithered(indirect, dither.x);
     _FumenRadianceRW[slot] = Fumen_PackRadianceDithered(radiance, dither.y);

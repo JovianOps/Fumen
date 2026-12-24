@@ -30,6 +30,15 @@ float Fumen_Visible(float3 p, float3 dir, float maxT, int c)
     return Fumen_SceneTrace(p, dir, maxT, c).hit ? 0.0 : 1.0;
 }
 
+// Light a lit face sends on. Glossless materials do not exist: a clear 4% layer sends back about 9% of light arriving
+// from all sides, whatever the paint under it. Without it dark floors bounce only half of what they should.
+#define FUMEN_LAYER 0.09
+
+float3 Fumen_FaceRadiance(float3 albedo, float3 light)
+{
+    return lerp(albedo, float3(1.0, 1.0, 1.0), FUMEN_LAYER) * light;
+}
+
 // v: world voxel in cascade c. word: its Fumen_PackFace value. seed differs per face, frame changes the ray each update.
 FumenFaceLight Fumen_LightFace(int3 v, int c, int face, int word, float2 seed, float frame, int rays)
 {

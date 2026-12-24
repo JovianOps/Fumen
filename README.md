@@ -18,7 +18,7 @@ The rendering logic is shared in `core/`. Engine adapters provide texture access
 
 Godot and Unity:
 
-1. **Voxelize.** Three nested camera-centered grids hold the scene, 64 voxels per axis each, with voxels of 0.25 m, 1 m and 4 m. A voxel stores up to six faces, one per direction, so the two sides of a thin wall never share light. Each face remembers where the surface lies inside its voxel, and rays hit that plane, not the voxel. Surfaces that fill less than a quarter of their voxel are left out, or carved detail would block light like solid walls. Only grids whose contents changed are rebuilt, at most one per frame.
+1. **Voxelize.** Three nested camera-centered grids hold the scene, 64 voxels per axis each, with voxels of 0.125 m, 0.5 m and 2 m. A voxel stores up to six faces, one per direction, so the two sides of a thin wall never share light. Each face remembers where the surface lies inside its voxel, and rays hit that plane, not the voxel. Surfaces that fill only part of their voxel stop only that part of the rays, so a thin column or a railing neither blocks light like a wall nor vanishes. Only grids whose contents changed are rebuilt, at most one per frame.
 2. **Relight.** A fixed number of faces per frame is relit with the sun, up to 32 nearby lamps, emissive materials, the sky, and a bounce ray that reads the same cache. Light therefore bounces more than once, over several frames, and the cost does not grow with the scene.
 3. **Filter (VXGI).** The lit faces are averaged into coarser voxels, as in voxel cone tracing.
 4. **Trace bounce light.** One ray per pixel at half resolution: screen first, then an exact march through the voxels. The hit reads the filtered voxels with the width of a cone. Classic full cones were tried and leaked at wall edges; the exact ray does not.
@@ -85,22 +85,27 @@ GTX 1650, 1080p, whole frame on the GPU:
 
 | View | No GI | Fumen | Fumen, no reflections | SDFGI |
 |---|---:|---:|---:|---:|
-| Courtyard | 4.2 ms | 10.9 ms | 9.3 ms | 7.9 ms |
-| Lower gallery | 3.9 ms | 10.3 ms | 9.0 ms | 7.3 ms |
-| Statues | 3.8 ms | 10.7 ms | 9.5 ms | 7.8 ms |
-| Upper gallery | 3.9 ms | 10.7 ms | 9.4 ms | 7.5 ms |
-| Moving statue | 4.2 ms | 12.0 ms | 10.3 ms | 7.9 ms |
+| Courtyard | 6.3 ms | 15.4 ms | 13.4 ms | 10.2 ms |
+| Lower gallery | 6.2 ms | 15.2 ms | 13.6 ms | 9.7 ms |
+| Statues | 5.6 ms | 14.8 ms | 13.4 ms | 9.7 ms |
+| Upper gallery | 5.4 ms | 14.4 ms | 12.8 ms | 9.2 ms |
+| Moving statue | 6.3 ms | 16.8 ms | 14.7 ms | 10.2 ms |
 
-Average error in the shaded parts of the picture against a path-traced render of the same scene (Blender Cycles, linear color, lower is better):
+About 2 ms of every column is the 8192 sun shadow map and SMAA.
 
-| View | Fumen | SDFGI |
-|---|---:|---:|
-| Courtyard | 0.038 | 0.059 |
-| Lower gallery | 0.019 | 0.038 |
-| Statues | 0.084 | 0.078 |
-| Upper gallery | 0.021 | 0.037 |
+Average error in the shaded parts of the picture against a path-traced render of the same scene (Blender Cycles, linear color, sky left out, lower is better). Lumen ran in Unreal 5.9 with the same models, materials, sun, sky and cameras, software ray tracing, at 1080p on the same card:
 
-Fumen is closer in three of the four views and costs more than SDFGI. Its shade is still a third too dark in the statue view, where one patch of sun lights everything else.
+| | Fumen | Lumen, Epic | Lumen, High | SDFGI |
+|---|---:|---:|---:|---:|
+| Courtyard | 0.025 | 0.025 | 0.045 | 0.062 |
+| Lower gallery | 0.012 | 0.016 | 0.020 | 0.038 |
+| Statues | 0.025 | 0.035 | 0.048 | 0.074 |
+| Upper gallery | 0.010 | 0.017 | 0.022 | 0.035 |
+| Cost over no GI | 9 ms | 20 ms | 8 ms | 4 ms |
+
+[Side by side picture](demo/godot/results/fumen_vs_lumen.png). This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
+
+Known weak spots: on walls more than about 13 m from the camera, which use the coarse grids, thin walls let a little light through, and distant upper floors come out slightly red. A larger Voxel Size moves that distance out and loses detail nearby.
 
 ## Settings
 
@@ -120,7 +125,7 @@ Unity and Godot use meters. Unreal uses centimeters. Values below are defaults.
 | Denoise Passes | 3 | Godot and Unity |
 | World Fallback | On | Continue missed rays through the voxel cache |
 | Voxel Resolution | 64 | Voxels per axis in each grid |
-| Voxel Size | 0.25 m / 25 cm | Finest grid; each further grid uses 4x larger voxels |
+| Voxel Size | 0.125 m / 25 cm | Finest grid; each further grid uses 4x larger voxels |
 | Surface Updates | 8192 | Faces relit per grid per frame; lower is cheaper and reacts more slowly |
 | Bounce Rays | 1 | Rays per relit face |
 | Reflections | On | Godot and Unity |
@@ -140,9 +145,9 @@ Measured on a GTX 1650 at 1080p with the defaults, in a small test room:
 
 | | Godot 4.8 | Unity 6000.3 |
 |---|---:|---:|
-| Everything | 4.1 ms | 4.6 ms |
-| Without reflections | 3.3 ms | 4.0 ms |
-| Everything at 720p | 2.2 ms | 1.9 ms |
+| Everything | 4.4 ms | 5.0 ms |
+| Without reflections | 3.9 ms | 4.2 ms |
+| Everything at 720p | 2.6 ms | 2.1 ms |
 | Adding an object while running | 1 to 2 ms CPU, once | no visible spike |
 
 Godot numbers are GPU timestamps, and its color pass adds about 0.35 ms on top. Unity numbers are the change in total frame time.
@@ -166,7 +171,7 @@ The check verifies the generated engine copies and enforces the shared shader-la
 
 ## Limitations
 
-- The finest voxels are 0.25 m. Smaller details off screen are blocky or missing in reflections and bounce light. Detail that fills less than a quarter of a voxel does not block or bounce light off screen, so distant columns and railings let light through.
+- The finest voxels are 0.125 m. Smaller details off screen are blocky or missing in reflections and bounce light. Detail that fills less than about a sixth of a voxel does not block or bounce light off screen.
 - There is a visible change in bounce light where one grid hands over to the next, about 8 m from the camera.
 - Changes in light take around 40 frames to settle in a room and 80 to 150 in the palace demo.
 - A lamp that flickers all the time keeps the averaging short, so bounce light is noisier while it does.

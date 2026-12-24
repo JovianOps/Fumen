@@ -219,7 +219,7 @@ namespace Fumen
                 {
                     int c = (view.nextCascade + k) % Cascades;
                     float cell = s.voxelSize * Mathf.Pow(CascadeScale, c);
-                    var origin = Vector3Int.FloorToInt(eye / (cell * OriginSnap)) * OriginSnap - Vector3Int.one * (view.resolution / 2);
+                    var origin = Vector3Int.RoundToInt(eye / (cell * OriginSnap)) * OriginSnap - Vector3Int.one * (view.resolution / 2);
                     bool resized = view.size[c] != cell;
                     if (view.version[c] == geometry.Version && view.origin[c] == origin && !resized) continue;
                     d.rebuild = c;

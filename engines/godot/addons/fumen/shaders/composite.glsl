@@ -35,6 +35,26 @@ vec3 Fumen_Color(vec2 uv) { return vec3(0.0); }
 #include "core/fumen_composite.h"
 #include "core/fumen_upsample.h"
 
+bool Fumen_IsMetal(int instance) { return mod(instances[instance * 5 + 4].w, 2.0) > 0.5; }
+
+int Fumen_NearbyMetal(vec3 pos, int instance)
+{
+    if (instance >= 0 && Fumen_IsMetal(instance)) return instance;
+    int c = Fumen_CascadeAt(pos, 1.0);
+    if (c >= FUMEN_CASCADES) return instance;
+    vec3 q = pos / Fumen_CascadeSize(c) - 0.5;
+    for (int k = 0; k < 8; k++)
+    {
+        ivec3 t = Fumen_Wrap(ivec3(floor(q)) + ivec3(k & 1, (k >> 1) & 1, k >> 2), Fumen_Resolution());
+        for (int f = 0; f < 6; f++)
+        {
+            int word = Fumen_LoadFace(t, c, f);
+            if (word != 0 && Fumen_IsMetal(Fumen_FaceInstance(word))) return Fumen_FaceInstance(word);
+        }
+    }
+    return instance;
+}
+
 void main()
 {
     ivec2 id = ivec2(gl_GlobalInvocationID.xy);
@@ -54,6 +74,9 @@ void main()
             diffuse = mix(s / 12.92, pow((s + 0.055) / 1.055, vec3(2.4)), step(0.04045, s));
         }
         int instance = frame.misc.z > 0.5 ? Fumen_SurfaceInstance(pos, n) : -1;
+        // Black without being metal is most likely metal whose voxel went to another object, or that is too thin or
+        // curved to sit in the voxel it should. Left as is it would lose its reflection and turn black.
+        if (exact && frame.misc.z > 0.5 && max(max(diffuse.r, diffuse.g), diffuse.b) < 0.01) instance = Fumen_NearbyMetal(pos, instance);
         if (instance >= 0)
         {
             vec3 albedo = instances[instance * 5 + 3].rgb;

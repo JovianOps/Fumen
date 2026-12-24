@@ -80,7 +80,7 @@ void main()
     int old_indirect = imageLoad(indirect_img, slot).r;
     int old_radiance = imageLoad(radiance_img, slot).r;
     vec3 indirect = old_indirect == 0 ? l.indirect : mix(Fumen_UnpackRadiance(old_indirect), l.indirect, max(max(0.2 * keep, 0.01), young));
-    vec3 radiance = instances[instance * 5 + 3].rgb * (l.direct + indirect) + instances[instance * 5 + 4].rgb;
+    vec3 radiance = Fumen_FaceRadiance(instances[instance * 5 + 3].rgb, l.direct + indirect) + instances[instance * 5 + 4].rgb;
     if (old_radiance != 0) radiance = mix(Fumen_UnpackRadiance(old_radiance), radiance, max(max(0.5 * keep, 0.03), young));
     imageStore(indirect_img, slot, ivec4(Fumen_PackRadianceDithered(indirect, dither.x)));
     imageStore(radiance_img, slot, ivec4(Fumen_PackRadianceDithered(radiance, dither.y)));

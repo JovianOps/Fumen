@@ -37,7 +37,7 @@ const ORIGIN_SNAP := 4
 ## Voxels per axis per cascade. There are three cascades, each 4x larger than the last.
 @export_range(16, 128) var voxel_resolution := 64
 ## Voxel size of the finest cascade.
-@export var voxel_size := 0.25
+@export var voxel_size := 0.125
 ## Faces relit per cascade per frame. Fixes the relighting cost; lower values react more slowly.
 @export_range(1024, 65536) var surface_updates := 8192
 ## Bounce rays per relit face.
@@ -174,7 +174,7 @@ func _render_callback(callback_type: int, render_data: RenderData) -> void:
 		for k in CASCADES:
 			var c := (_next_cascade + k) % CASCADES
 			var cell := voxel_size * pow(CASCADE_SCALE, c)
-			var origin := Vector3i((cam.origin / (cell * ORIGIN_SNAP)).floor()) * ORIGIN_SNAP - Vector3i.ONE * (n / 2)
+			var origin := Vector3i((cam.origin / (cell * ORIGIN_SNAP)).round()) * ORIGIN_SNAP - Vector3i.ONE * (n / 2)
 			var resized := not is_equal_approx(_cascade_size[c], cell)
 			if _cascade_version[c] == FumenGeometry.version and _cascade_origin[c] == origin and not resized:
 				continue

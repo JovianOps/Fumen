@@ -63,6 +63,7 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, int cascade)
     h.voxel = int3(0, 0, 0);
     h.t = 0.0;
     int n = Fumen_Resolution();
+    int front = 0; // faces the ray was in front of in the voxel before this one
     FUMEN_LOOP for (int k = 0; k < FUMEN_TRACE_STEPS; k++)
     {
         if (h.cascade >= FUMEN_CASCADES || h.t >= maxT) return h;
@@ -83,6 +84,9 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, int cascade)
             float leave = min(min(Fumen_AxisExit(inside.x, dir.x, 0.0), Fumen_AxisExit(inside.y, dir.y, 0.0)), Fumen_AxisExit(inside.z, dir.z, 0.0));
             float best = 1000000.0;
             bool found = false;
+            int ahead = 0;
+            float stopped = 0.0;
+            float chance = frac(sin(dot(local + dir * 3.0, float3(127.1, 311.7, 74.7))) * 4375.85);
             FUMEN_LOOP for (int f = 0; f < 6; f++)
             {
                 if (((d >> f) & 1) == 0) continue;
@@ -91,11 +95,22 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, int cascade)
                 float along = dot(n, dir);
                 float height = dot(n, local) - Fumen_FaceOffset(word); // above the surface where the ray enters
                 if (along > -0.01) continue; // surfaces seen from behind do not block
-                // Neighboring planes do not meet exactly, so a ray may already be just below this one. When the
-                // voxel also holds the wall's other side, that ray is more likely inside the wall.
-                float slack = ((d >> (f ^ 1)) & 1) != 0 ? 0.02 : FUMEN_PLANE_SLACK;
+                // Neighboring planes do not meet exactly, and moldings stand out from their wall, so a ray may already be
+                // just below this one. When the voxel also holds the wall's other side, up to half the wall counts.
+                float slack = FUMEN_PLANE_SLACK;
+                if (((d >> (f ^ 1)) & 1) != 0)
+                    slack = clamp((Fumen_FaceOffset(word) + Fumen_FaceOffset(Fumen_LoadFace(h.texel, h.cascade, f ^ 1))) * 0.5, 0.02, slack);
                 float at = max(height / -along, 0.0);
+                float solid = 1.0 - Fumen_FaceOpen(word);
+                if (height >= -slack && solid == 1.0) ahead |= 1 << f;
+                // In front of this surface one voxel ago and behind it now: the ray went through the seam between two
+                // planes that do not meet. A few such rays reaching the sun would light a closed room.
+                else if (height < -slack && ((front >> f) & 1) != 0) height = 0.0;
                 if (height < -slack || height + along * leave > 0.04 || at >= best) continue; // 0.04: stored planes are rounded
+                // Surfaces that fill part of the voxel stop part of the rays. Two of them, like the sides of a column or
+                // a vault where it turns, cover different parts, so together they stop the sum.
+                stopped += solid;
+                if (chance >= stopped) continue;
                 best = at;
                 h.face = f;
                 found = true;
@@ -108,7 +123,9 @@ FumenHit Fumen_SceneTrace(float3 origin, float3 dir, float maxT, int cascade)
                 return h;
             }
             d = 1;
+            front = ahead;
         }
+        else front = 0;
         float3 f01 = q - float3(v);
         float r = float(d - 1);
         float s = min(min(Fumen_AxisExit(f01.x, dir.x, r), Fumen_AxisExit(f01.y, dir.y, r)), Fumen_AxisExit(f01.z, dir.z, r));

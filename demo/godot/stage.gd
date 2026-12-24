@@ -34,6 +34,8 @@ func _setup() -> void:
 	sun.light_angular_distance = 0.53
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 60
+	sun.shadow_bias = 0.03 # the defaults leave stripes and a gap where walls meet the floor
+	sun.shadow_normal_bias = 1.0
 	add_child(sun)
 	cam.fov = 75
 	add_child(cam)

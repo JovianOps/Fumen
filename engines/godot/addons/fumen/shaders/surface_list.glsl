@@ -31,12 +31,10 @@ void main()
     {
         ivec3 t = ivec3(id.x + c * n, id.y, id.z + f * n);
         int word = imageLoad(face_img, t).r;
-        bool used = Fumen_KeepFace(word, imageLoad(coverage_img, ivec3(id.xy, id.z + f * n)).r);
-        if (word != 0 && !used)
-        {
-            imageStore(face_img, t, ivec4(0));
-            dropped = true;
-        }
+        int done = Fumen_FinishFace(word, f, imageLoad(coverage_img, ivec3(id.xy, id.z + f * n)).r);
+        bool used = done != 0;
+        if (word != done) imageStore(face_img, t, ivec4(done));
+        if (word != FUMEN_NO_FACE && !used) dropped = true;
         if (!used || !keep)
         {
             imageStore(radiance_img, t, ivec4(0));

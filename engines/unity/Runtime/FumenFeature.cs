@@ -33,7 +33,7 @@ namespace Fumen
             [Tooltip("Voxels per axis per cascade. There are three cascades, each 4x larger than the last.")]
             [Range(16, 128)] public int voxelResolution = 64;
             [Tooltip("Voxel size of the finest cascade.")]
-            [Min(0.01f)] public float voxelSize = 0.25f;
+            [Min(0.01f)] public float voxelSize = 0.125f;
             [Tooltip("Faces relit per cascade per frame. Fixes the relighting cost; lower values react more slowly.")]
             [Range(1024, 65536)] public int surfaceUpdates = 8192;
             [Range(1, 4)] public int bounceRays = 1;
