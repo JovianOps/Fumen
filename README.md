@@ -79,17 +79,17 @@ Requires Godot 4.3+ and the Forward+ renderer. Tested on 4.8 with D3D12.
 
 `B` takes about two minutes and writes `demo/godot/results/benchmark.csv` with a screenshot of every view. After changing the addon, run `setup.py` again.
 
-`G` starts a small shooter in the same palace. Eight statues move only while you are not looking; break them all before they strike you three times. Supply crates hold an M4A1-S and an AK-47, and five pages tell what happened in the palace and change the ending (`demo/godot/story.gd`). An AI partner covers your back, warns you and shoots; his gaze does not stop the statues, and if one strikes him he turns to stone unless you help him up in time. Lamps, vases and debris can be shot too. The lamps are emissive meshes without a light, so Fumen does all their lighting, and it goes out when they break. On a GTX 1650 it runs at about 60 to 75 fps, drawn at 74% resolution and scaled up to 1080p. `F` switches to full resolution. The models, textures and sounds are in `demo/godot/game`, made by `demo/make_game_assets.py` in Blender.
+`G` starts a small shooter in the same palace. Eight statues move only while you are not looking; break them all before they strike you three times. Supply crates hold an M4A1-S and an AK-47, and five pages tell what happened in the palace and change the ending (`demo/godot/story.gd`). An AI partner covers your back, warns you and shoots; his gaze does not stop the statues, and if one strikes him he turns to stone unless you help him up in time. Lamps, vases and debris can be shot too. The lamps are emissive meshes without a light, so Fumen does all their lighting, and it goes out when they break. On a GTX 1650 it runs at about 60 to 75 fps, drawn at 74% resolution and scaled up to 1080p. `F` switches to full resolution. The models, textures and sounds are in `demo/godot/game`, made by `demo/make_game_assets.py` in Blender. It bakes the wear, dust, seams and cloth of each gun and of the partner into one set of textures.
 
 GTX 1650, 1080p, whole frame on the GPU:
 
 | View | No GI | Fumen | Fumen, no reflections | SDFGI |
 |---|---:|---:|---:|---:|
-| Courtyard | 6.3 ms | 15.4 ms | 13.4 ms | 10.2 ms |
-| Lower gallery | 6.2 ms | 15.2 ms | 13.6 ms | 9.7 ms |
-| Statues | 5.6 ms | 14.8 ms | 13.4 ms | 9.7 ms |
-| Upper gallery | 5.4 ms | 14.4 ms | 12.8 ms | 9.2 ms |
-| Moving statue | 6.3 ms | 16.8 ms | 14.7 ms | 10.2 ms |
+| Courtyard | 5.3 ms | 14.3 ms | 12.3 ms | 9.0 ms |
+| Lower gallery | 5.0 ms | 14.0 ms | 12.5 ms | 8.5 ms |
+| Statues | 5.0 ms | 14.0 ms | 12.7 ms | 8.9 ms |
+| Upper gallery | 4.7 ms | 13.6 ms | 12.1 ms | 8.4 ms |
+| Moving statue | 5.3 ms | 15.6 ms | 13.6 ms | 9.1 ms |
 
 About 2 ms of every column is the 8192 sun shadow map and SMAA.
 
@@ -97,13 +97,13 @@ Average error in the shaded parts of the picture against a path-traced render of
 
 | | Fumen | Lumen, Epic | Lumen, High | SDFGI |
 |---|---:|---:|---:|---:|
-| Courtyard | 0.025 | 0.025 | 0.045 | 0.062 |
-| Lower gallery | 0.012 | 0.016 | 0.020 | 0.038 |
-| Statues | 0.025 | 0.035 | 0.048 | 0.074 |
-| Upper gallery | 0.010 | 0.017 | 0.022 | 0.035 |
+| Courtyard | 0.023 | 0.025 | 0.031 | 0.060 |
+| Lower gallery | 0.012 | 0.016 | 0.021 | 0.038 |
+| Statues | 0.025 | 0.034 | 0.046 | 0.074 |
+| Upper gallery | 0.010 | 0.018 | 0.023 | 0.034 |
 | Cost over no GI | 9 ms | 20 ms | 8 ms | 4 ms |
 
-[Side by side picture](demo/godot/results/fumen_vs_lumen.png). This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
+[Side by side picture](demo/fumen_vs_lumen.jpg). Fumen and Lumen had 800 frames to settle in each view, SDFGI 220. After 220 frames Fumen's courtyard is at 0.025, level with Lumen Epic. Unreal shows a few small holes in the floor, made by Nanite; leaving those areas out does not change the order. This is one scene. The engines also differ in shadows and anti-aliasing, which is part of the error.
 
 Known weak spots: on walls more than about 13 m from the camera, which use the coarse grids, thin walls let a little light through, and distant upper floors come out slightly red. A larger Voxel Size moves that distance out and loses detail nearby.
 
@@ -146,7 +146,7 @@ Measured on a GTX 1650 at 1080p with the defaults, in a small test room:
 | | Godot 4.8 | Unity 6000.3 |
 |---|---:|---:|
 | Everything | 4.4 ms | 5.0 ms |
-| Without reflections | 3.9 ms | 4.2 ms |
+| Without reflections | 3.9 ms | not measured |
 | Everything at 720p | 2.6 ms | 2.1 ms |
 | Adding an object while running | 1 to 2 ms CPU, once | no visible spike |
 

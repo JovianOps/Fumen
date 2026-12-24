@@ -140,12 +140,209 @@ def smooth(o, angle=40):
 
 
 def export(file, texcoords=False):
+    """texcoords also exports the textures made by bake()."""
     for o in bpy.context.scene.collection.all_objects:
         o.data.transform(Matrix.Rotation(math.pi / 2, 4, "X"))  # Y up to Blender's Z up; the exporter turns it back
         o.location = Matrix.Rotation(math.pi / 2, 3, "X") @ o.location
     bpy.ops.export_scene.gltf(filepath=str(OUT / file), export_format="GLB", export_yup=True, export_apply=True, export_animations=False,
-                              export_texcoords=texcoords)
+                              export_texcoords=texcoords, export_image_format="JPEG", export_image_quality=92)
     print(file, sum(len(p.vertices) - 2 for o in bpy.context.scene.collection.all_objects for p in o.data.polygons), "triangles")
+
+
+# ---- Surface detail: wear, weave, stitching and grain, baked into one set of textures per model. ----
+
+KINDS = ("steel", "worn", "alloy", "brass", "helmet", "polymer", "pad", "rubber", "wood", "glove", "sleeve", "vest", "leather", "dot", "lens")
+SURFACE = """
+float fbm(point p) { return noise("perlin", p) + .5 * noise("perlin", p * 2.03) + .25 * noise("perlin", p * 4.1) + .125 * noise("perlin", p * 8.3); }
+float line(float d, float w) { return 1 - smoothstep(w * .5, w, fabs(d)); }
+
+// p in meters. hand: x how far a point faces the back of the hand (-1 palm to 1 back), y meters along the finger, z meters to the nearest joint.
+shader surface_detail(point p = 0, normal n = 0, normal smoothed = 0, float ao = 1, int kind = 0, color base = 0, float metal = 0, float rough = .5, vector hand = 0,
+    output color Color = 0, output color ORM = 0, output float Height = 0)
+{
+    float broad = fbm(p * 40), mid = fbm(p * 170), fine = noise("perlin", p * 900);
+    float open = smoothstep(.35, .95, ao), hollow = 1 - open;
+    float edge = smoothstep(.02, .22, 1 - dot(n, smoothed)) * smoothstep(.55, .85, ao);
+    color c = base;
+    float r = rough, m = metal, h = 0;
+    if (kind <= 4) {
+        float rub = smoothstep(.25, .75, edge * (1.05 + .9 * mid) + .16 * broad * edge);
+        float scratch = 0;
+        for (int i = 0; i < 3; i++) { // long thin scratches, each set in its own direction
+            point q = rotate(p, .5 + 1.9 * i, point(0), point(1, .3 * i, .2)) * vector(900, 900, 26);
+            scratch += smoothstep(.62, .74, noise("perlin", q + 31 * i)) * smoothstep(.05, .5, fbm(p * 55 + 9 * i));
+        }
+        color bare = kind == 2 ? color(.42, .42, .43) : kind == 3 ? color(.86, .60, .26) : color(.36, .35, .34);
+        c *= 1 + .14 * broad + .06 * mid;
+        c = mix(c, bare, clamp(.85 * rub + .35 * scratch * open, 0, 1));
+        m = max(m, step(.5, .85 * rub + .35 * scratch * open));
+        r = clamp(r + .16 * broad + .07 * mid + .10 * scratch - .10 * rub, .12, 1);
+        color dust = color(.085, .070, .050);
+        float d = clamp(hollow * (.35 + .25 * mid), 0, .5);
+        c = mix(c, dust, d); r = mix(r, .92, d);
+        h = .000012 * fine - .00003 * scratch;
+    } else if (kind <= 7) {
+        float pebble = noise("perlin", p * 1500) + .6 * noise("perlin", p * 700);
+        c *= 1 + .20 * broad + .15 * mid;
+        c = mix(c, base * 2.6 + .012, clamp(edge * (.6 + .7 * mid), 0, .8));
+        r = clamp(r + .14 * broad + .06 * pebble - .16 * edge, .2, 1);
+        float d = clamp(hollow * (.35 + .25 * mid), 0, .5);
+        c = mix(c, color(.075, .062, .045), d); r = mix(r, .95, d);
+        h = .00005 * pebble;
+    } else if (kind == 8) {
+        vector q = p * vector(1, 1, .06);
+        float ring = fbm(q * 260 + .5 * fbm(p * 30)), pore = smoothstep(.35, .6, noise("perlin", p * vector(1700, 1700, 70)));
+        c *= 1 + .55 * ring; c = mix(c, base * .22, .6 * pore);
+        float dent = smoothstep(.42, .55, noise("perlin", p * 95)) * smoothstep(.0, .5, broad);
+        c = mix(c, color(.42, .22, .10), clamp(edge * (.45 + .6 * mid), 0, .7)); c *= 1 - .35 * dent;
+        r = clamp(r + .14 * broad + .15 * pore + .2 * edge, .22, 1);
+        c = mix(c, color(.07, .05, .035), .7 * hollow); r = mix(r, .9, hollow);
+        h = -.00006 * pore - .00025 * dent + .00002 * ring;
+    } else if (kind == 9) {
+        // Woven back, leather palm, a stitched seam between them, wrinkles at the joints.
+        float seam = hand[0] + .06 + .05 * noise("perlin", p * 60);
+        float palm = 1 - smoothstep(-.02, .02, seam);
+        float knit = sin(hand[1] * 4200 + 1.4 * sin(p[0] * 2600)) * sin((p[0] + p[1]) * 2700);
+        float grain = 1 - 2 * fabs(noise("perlin", p * 650)) - fabs(noise("perlin", p * 1300));
+        float bend = exp(-pow(hand[2] / .0075, 2));
+        float crease = bend * (1 - 2 * fabs(sin(hand[1] * 1500 + 2.6 * noise("perlin", p * 160))));
+        color cloth = base * (1 + .30 * broad + .10 * mid + .16 * knit);
+        color hide = base * color(.42, .38, .36) * (1 + .35 * broad + .22 * grain);
+        c = mix(cloth, hide, palm);
+        r = mix(.93, clamp(.62 + .20 * broad - .10 * grain, .35, .9), palm);
+        h = mix(.00012 * knit, .00010 * grain, palm) + .00042 * crease * (1 - .5 * palm);
+        c *= 1 + .22 * crease * bend;
+        // The seam folds in; thread crosses it in short dashes on both sides.
+        float fold = exp(-pow(seam / .055, 2)), dash = smoothstep(-.25, .15, sin(hand[1] * 2300));
+        float thread = (line(seam - .15, .045) + line(seam + .15, .045)) * dash;
+        h += -.00075 * fold + .00030 * thread;
+        c = mix(c * (1 - .55 * fold), color(.36, .29, .20), .85 * clamp(thread, 0, 1));
+        c = mix(c, color(.11, .085, .06), clamp(.65 * hollow + .22 * smoothstep(.15, .8, fbm(p * 28 + 5)), 0, .7));
+        c = mix(c, c * 1.5, .5 * edge);
+    } else if (kind <= 11) {
+        // Ripstop: a fine weave with a thicker thread every few millimeters.
+        float size = kind == 10 ? .0052 : .0036;
+        vector q = abs(n[0]) > .7 ? vector(p[1], p[2], 0) : abs(n[1]) > .7 ? vector(p[0], p[2], 0) : vector(p[0], p[1], 0);
+        q += .0010 * vector(noise("perlin", p * 45), noise("perlin", p * 45 + 7), 0);
+        float grid = max(line(mod(q[0], size) - size * .5, .0005), line(mod(q[1], size) - size * .5, .0005));
+        float weave = noise("perlin", p * 1100);
+        float blot = smoothstep(.02, .12, fbm(p * 17 + 3)), blot2 = smoothstep(.16, .24, fbm(p * 23 + 11));
+        c *= mix(1, .62, blot) * mix(color(1), color(1.35, 1.15, .85), blot2);
+        c *= 1 + .20 * broad + .10 * mid + .22 * weave + .13 * grid;
+        c = mix(c, c * 1.7 + .015, .6 * edge);
+        c = mix(c, color(.09, .075, .055), .65 * hollow);
+        r = clamp(r + .06 * broad, .7, 1);
+        h = .00009 * weave + .00016 * grid;
+    } else if (kind == 12) {
+        float grain = 1 - 2 * fabs(noise("perlin", p * 520)) - fabs(noise("perlin", p * 1100));
+        c *= 1 + .35 * broad + .20 * grain;
+        c = mix(c, color(.30, .19, .11), clamp(edge * (.5 + .7 * mid), 0, .8));
+        r = clamp(r + .18 * broad - .08 * grain, .28, 1);
+        c = mix(c, color(.08, .06, .04), .6 * hollow);
+        h = .00010 * grain;
+    } else {
+        r = clamp(r + .08 * broad, .04, 1);
+    }
+    Color = max(c, color(.004));
+    ORM = color(ao, clamp(r, .04, 1), clamp(m, 0, 1));
+    Height = h;
+}
+"""
+
+
+def bake(size, larger=()):
+    """Unwraps everything into one atlas and bakes color, roughness, metal and normals. Objects in larger get more pixels."""
+    scene = bpy.context.scene
+    objects = [o for o in scene.collection.all_objects if o.type == "MESH"]
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objects:
+        o.select_set(True)
+        for slot in o.material_slots:  # left by cutters
+            slot.material = slot.material or next(m for m in o.data.materials if m)
+        if not o.data.uv_layers:
+            o.data.uv_layers.new(name="UVMap")
+    bpy.context.view_layer.objects.active = objects[0]
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(angle_limit=math.radians(60), island_margin=0)
+    bpy.ops.uv.average_islands_scale()
+    bpy.ops.object.mode_set(mode="OBJECT")
+    for o in objects:
+        if o.name in larger:
+            uv = np.empty(len(o.data.loops) * 2, np.float32)
+            o.data.uv_layers.active.data.foreach_get("uv", uv)
+            o.data.uv_layers.active.data.foreach_set("uv", uv * 1.6)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.uv.select_all(action="SELECT")
+    bpy.ops.uv.pack_islands(margin_method="FRACTION", margin=5 / size, rotate=True)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.shading_system = True  # Open Shading Language
+    scene.cycles.samples = 12
+    scene.render.bake.margin = 8
+    source = bpy.data.texts.new("surface.osl")
+    source.write(SURFACE)
+    images = {}
+    for key in ("color", "orm", "normal"):
+        images[key] = bpy.data.images.new(key, size, size)
+        images[key].colorspace_settings.name = "sRGB" if key == "color" else "Non-Color"
+    parts = []
+    for m in {slot.material for o in objects for slot in o.material_slots}:
+        t = m.node_tree
+        old = t.nodes["Principled BSDF"].inputs
+        color, metal, rough = (old[k].default_value for k in ("Base Color", "Metallic", "Roughness"))
+        color, out = tuple(color), t.nodes["Material Output"]
+        node = lambda kind: t.nodes.new("ShaderNode" + kind)
+        detail, geo, soft, wide, ao, hand, bump = node("Script"), node("NewGeometry"), node("Bevel"), node("Bevel"), node("AmbientOcclusion"), node("Attribute"), node("Bump")
+        detail.script = source
+        detail.update()
+        soft.inputs["Radius"].default_value, soft.samples = .0009, 8
+        wide.inputs["Radius"].default_value, wide.samples = .0032, 8
+        ao.inputs["Distance"].default_value, ao.only_local, ao.samples = .012, True, 12
+        hand.attribute_name = "hand"
+        for name, value in (("kind", KINDS.index(m.name)), ("base", color), ("metal", metal), ("rough", rough)):
+            detail.inputs[name].default_value = value
+        for a, b in ((geo.outputs["Position"], "p"), (geo.outputs["Normal"], "n"), (wide.outputs["Normal"], "smoothed"), (ao.outputs["AO"], "ao"), (hand.outputs["Vector"], "hand")):
+            t.links.new(a, detail.inputs[b])
+        bump.inputs["Distance"].default_value = 1
+        t.links.new(detail.outputs["Height"], bump.inputs["Height"])
+        t.links.new(soft.outputs["Normal"], bump.inputs["Normal"])
+        shine, matte, target = node("Emission"), node("BsdfDiffuse"), node("TexImage")
+        t.links.new(bump.outputs["Normal"], matte.inputs["Normal"])
+        t.nodes.active = target
+        parts.append((t, out, detail, shine, matte, target))
+    for key, image in images.items():
+        for t, out, detail, shine, matte, target in parts:
+            target.image = image
+            if key != "normal":
+                t.links.new(detail.outputs["Color" if key == "color" else "ORM"], shine.inputs["Color"])
+            t.links.new((matte if key == "normal" else shine).outputs[0], out.inputs["Surface"])
+        bpy.ops.object.bake(type="NORMAL" if key == "normal" else "EMIT")
+
+    skin = bpy.data.materials.new("baked")
+    skin.use_nodes = True
+    t = skin.node_tree
+    b = t.nodes["Principled BSDF"]
+    tex = {}
+    for key, image in images.items():
+        image.pack()
+        tex[key] = t.nodes.new("ShaderNodeTexImage")
+        tex[key].image = image
+    split, bend = t.nodes.new("ShaderNodeSeparateColor"), t.nodes.new("ShaderNodeNormalMap")
+    t.links.new(tex["color"].outputs["Color"], b.inputs["Base Color"])
+    t.links.new(tex["orm"].outputs["Color"], split.inputs["Color"])
+    t.links.new(split.outputs["Green"], b.inputs["Roughness"])
+    t.links.new(split.outputs["Blue"], b.inputs["Metallic"])
+    t.links.new(tex["normal"].outputs["Color"], bend.inputs["Color"])
+    t.links.new(bend.outputs["Normal"], b.inputs["Normal"])
+    for o in objects:
+        o.data.materials.clear()
+        o.data.materials.append(skin)
+        o.data.polygons.foreach_set("material_index", np.zeros(len(o.data.polygons), np.int32))
+        if "hand" in o.data.attributes:
+            o.data.attributes.remove(o.data.attributes["hand"])
 
 
 # ---- Pistol and gloved hands. The origin is the top of the grip; the bore runs along -Z at y = .03. ----
@@ -172,10 +369,41 @@ LEFT = [
 ]
 
 
+def hand_map(o, chains, out):
+    """Stores where each point sits on its finger, for the seams and wrinkles in SURFACE."""
+    co = np.empty(len(o.data.vertices) * 3, np.float32)
+    o.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    best, value = np.full(len(co), 1e9), np.zeros((len(co), 3), np.float32)
+    for k, chain in enumerate(chains):
+        pts, r = np.array([q[:3] for q in chain]), np.array([q[3] for q in chain])
+        d = np.diff(pts, axis=0)
+        size = np.linalg.norm(d, axis=1)
+        d /= size[:, None]
+        curl = np.sum(np.cross(d[:-1], d[1:]), 0)
+        start = np.concatenate([[0], np.cumsum(size)])
+        for i in range(len(d)):
+            back = np.array(out) if k == len(chains) - 1 else np.cross(d[i], curl)
+            back = back - d[i] * np.dot(back, d[i])
+            back /= np.linalg.norm(back)
+            f = np.clip((co - pts[i]) @ d[i] / size[i], 0, 1)
+            off = co - (pts[i] + f[:, None] * (d[i] * size[i]))
+            radius = r[i] + (r[i + 1] - r[i]) * f
+            near = np.linalg.norm(off, axis=1) / radius
+            along = start[i] + f * size[i]
+            joint = np.abs(along[:, None] - start[1:-1]).min(1) if k < len(chains) - 1 else np.full(len(co), .1)
+            hit = near < best
+            best[hit] = near[hit]
+            value[hit] = np.stack([off @ back / radius, along, joint], 1)[hit]
+    o.data.attributes.new("hand", "FLOAT_VECTOR", "POINT").data.foreach_set("vector", value.ravel())
+
+
 def arms(pairs):
-    glove = material("glove", (.050, .044, .038), 0, .66)
-    sleeve = material("sleeve", (.15, .16, .115), 0, .92)
+    glove = material("glove", (.25, .185, .115), 0, .8)
+    sleeve = material("sleeve", (.17, .165, .105), 0, .92)
+    pad = material("pad", (.028, .027, .026), 0, .55)
     for name, chains, elbow, out in pairs:
+        out = Vector(out).normalized()
         bm = bmesh.new()
         for chain in chains:
             for p, q in zip(chain, chain[1:]):
@@ -185,33 +413,37 @@ def arms(pairs):
                     f = i / steps
                     bmesh.ops.create_icosphere(bm, subdivisions=2, radius=p[3] + (q[3] - p[3]) * f, matrix=Matrix.Translation(a.lerp(b, f)))
         hand = new(name, bm, glove)
-        for kind, value in (("REMESH", .0016), ("SMOOTH", 5)):
+        for kind, value in (("REMESH", .0014), ("SMOOTH", 4)):
             m = hand.modifiers.new(kind, kind)
             if kind == "REMESH":
                 m.mode, m.voxel_size = "VOXEL", value
             else:
                 m.factor, m.iterations = .5, value
         apply(hand)
-        # Leather grain, by pushing vertices along their normals.
-        for v in hand.data.vertices:
-            c = v.co
-            grain = math.sin(c.x * 900 + 2 * math.sin(c.y * 400)) * math.sin(c.y * 800 + c.z * 300) * math.sin(c.z * 950)
-            v.co = c + v.normal * grain * .00015
         d = hand.modifiers.new("d", "DECIMATE")
-        d.ratio = min(1.0, 9000 / max(1, len(hand.data.polygons) * 2))
+        d.ratio = min(1.0, 14000 / max(1, len(hand.data.polygons) * 2))
         apply(hand)
         hand.data.materials.clear()
         hand.data.materials.append(glove)
+        hand_map(hand, chains, out)
+        # Molded guards on the back of the first two finger bones and across the knuckles.
         extra = []
-        pad = material("pad", (.020, .020, .021), 0, .5)
-        for chain in chains[1:4] if name == "RightHand" else chains[:3]:
-            a, b, c = (Vector(q[:3]) for q in chain[:3])
-            out = Vector(out).normalized()
-            for p, q, r in ((a, b, chain[1][3]), (b, c, chain[2][3])):
-                m = p.lerp(q, .72) + out * r * .86
-                plate_ = block("pad", m, (.0075, .0125, (q - p).length * .42), pad, (q - p).to_track_quat("Z", "Y").to_matrix().to_4x4())
-                extra.append(bevel(plate_, .0028, 3))
-        # Folded sleeve down to the elbow.
+        knuckles = []
+        for chain in chains[1:4] if name == "RightHand" else chains[:4]:
+            pts = [Vector(q[:3]) for q in chain]
+            dirs = [(q - p).normalized() for p, q in zip(pts, pts[1:])]
+            curl = sum((p.cross(q) for p, q in zip(dirs, dirs[1:])), Vector())
+            for i in range(min(2, len(dirs))):
+                back = dirs[i].cross(curl).normalized()
+                r = (chain[i][3] + chain[i + 1][3]) / 2
+                turn = Matrix((dirs[i].cross(back), back, dirs[i])).transposed().to_4x4()
+                length = (pts[i + 1] - pts[i]).length
+                for f, l in ((.42, .30), (.76, .22)) if i else ((.80, .24),):
+                    guard = block("pad", pts[i] + dirs[i] * length * f + back * r * .97, (r * 1.05, .0046, length * l), pad, turn)
+                    extra.append(bevel(guard, .0021, 3))
+                if i == 0:
+                    knuckles.append(pts[0].lerp(pts[1], .30) + back * r * .98)
+        # Folded sleeve down to the elbow, over a cuff with a strap.
         w = Vector(chains[-1][-1][:3])
         axis = (Vector(elbow) - w).normalized()
         side = axis.cross(Vector((0, 1, 0))).normalized()
@@ -219,22 +451,30 @@ def arms(pairs):
         length = (Vector(elbow) - w).length
         bm = bmesh.new()
         rings = []
-        for i in range(90):
-            f = i / 89
+        for i in range(110):
+            f = i / 109
             ring = []
-            for k in range(48):
-                a = TAU * k / 48
-                fold = math.sin(f * 38 + 2.5 * math.sin(a + f * 9) + a) * (.5 + .5 * math.sin(a * 2 + f * 17)) + .5 * math.sin(f * 83 + 3 * math.sin(a * 2 + 1))
-                r = .036 + .022 * f + .0024 * fold
-                if f < .03:
-                    r = .031 + .004 * (f / .03)
-                ring.append(bm.verts.new(w + axis * (f * length - .022) + (side * math.cos(a) + up * math.sin(a)) * r))
+            for k in range(56):
+                a = TAU * k / 56
+                fold = math.sin(f * 34 + 2.5 * math.sin(a + f * 9) + a) * (.5 + .5 * math.sin(a * 2 + f * 17)) + .5 * math.sin(f * 71 + 3 * math.sin(a * 2 + 1))
+                r = .037 + .020 * f + .0030 * fold * min(1, f * 7)
+                if f < .02:
+                    r = .0335 + .0035 * math.sqrt(f / .02)  # rolled hem
+                elif .055 < f < .068:
+                    r -= .0012  # hem stitching
+                ring.append(bm.verts.new(w + axis * (f * length - .012) + (side * math.cos(a) + up * math.sin(a)) * r))
             rings.append(ring)
         for p, q in zip(rings, rings[1:]):
-            for k in range(48):
-                bm.faces.new((p[k], p[(k + 1) % 48], q[(k + 1) % 48], q[k]))
+            for k in range(56):
+                bm.faces.new((p[k], p[(k + 1) % 56], q[(k + 1) % 56], q[k]))
         arm = new("arm", bm, sleeve)
-        smooth(merge(name, [hand, arm] + extra), 60)
+        p, q = Vector(chains[-1][-2][:3]), w
+        d, r = (q - p).normalized(), chains[-1][-2][3]
+        at = p.lerp(q, .35)
+        strap = bevel(tube("strap", at - d * .010, at + d * .010, r + .0026, pad, n=36), .0014, 2)
+        flat = (out - d * out.dot(d)).normalized()
+        tab = bevel(block("tab", at + flat * (r + .0030), (.026, .0045, .017), pad, Matrix((d.cross(flat), flat, d)).transposed().to_4x4()), .0014, 2)
+        smooth(merge(name, [hand, arm, strap, tab] + extra), 60)
 
 
 def gun():
@@ -302,7 +542,8 @@ def gun():
     smooth(merge("Magazine", [mag, base] + top), 32)
 
     arms((("RightHand", RIGHT, (.075, -.185, .42), (1, .25, 0)), ("LeftHand", LEFT, (-.225, -.215, .40), (-1, .25, 0))))
-    export("gun.glb")
+    bake(2048, ("RightHand", "LeftHand"))
+    export("gun.glb", True)
 
 
 # ---- Rifles. Same origin and right hand as the pistol: the top of the grip. ----
@@ -359,7 +600,7 @@ def m4():
     """M4A1-S: short carbine with a long suppressor."""
     clear()
     steel = material("steel", (.040, .042, .046), .85, .42)
-    alloy = material("alloy", (.055, .057, .062), .5, .48)
+    alloy = material("alloy", (.050, .052, .057), 0, .46)
     polymer = material("polymer", (.022, .022, .024), 0, .6)
     dot = material("dot", (.8, .85, .75), 0, .5)
     bore = .060
@@ -406,7 +647,8 @@ def m4():
     mag.append(bevel(block("m", (0, -.171, -.146), (.0245, .008, .067), polymer, Matrix.Rotation(-.24, 4, "X")), .002, 2))
     smooth(merge("Magazine", mag), 35)
     arms((("RightHand", RIGHT, (.075, -.185, .42), (1, .25, 0)), support_hand(bore, -.300)))
-    export("m4.glb")
+    bake(2048, ("RightHand", "LeftHand"))
+    export("m4.glb", True)
 
 
 def ak():
@@ -455,7 +697,8 @@ def ak():
     mag = curved_magazine(path, .0125, .0300, steel, (-.016, .0, .016))
     smooth(merge("Magazine", mag), 35)
     arms((("RightHand", RIGHT, (.075, -.185, .42), (1, .25, 0)), support_hand(.036, -.265)))
-    export("ak.glb")
+    bake(2048, ("RightHand", "LeftHand"))
+    export("ak.glb", True)
 
 
 def crate():
@@ -765,7 +1008,8 @@ def partner():
         v.co = Vector((v.co.x * .93, v.co.y + .155 + .10 * v.co.z * (.3 if v.co.z > 0 else -.12), v.co.z * 1.10 + .008))
     straps = [tube("s", (s * .108, .15, -.005), (s * .060, .035, -.045), .005, leather, n=8) for s in (-1, 1)]
     smooth(merge("Head", head + mask + [dome, band] + straps), 45)
-    export("partner.glb")
+    bake(2048, ("Head",))
+    export("partner.glb", True)
 
 
 def _ball(center, r):

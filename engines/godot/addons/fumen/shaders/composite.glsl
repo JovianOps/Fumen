@@ -83,7 +83,7 @@ void main()
             float metallic = mod(instances[instance * 5 + 4].w, 2.0);
             // A voxel can hold a neighboring object instead. Metal has no diffuse color, so a pixel that has
             // one is not metal. Without exact colors only trust voxels too small to mix objects up often.
-            if (exact ? max(max(diffuse.r, diffuse.g), diffuse.b) > 1.03 - metallic : Fumen_CascadeAt(pos, 1.0) != 0) metallic = 0.0;
+            if (exact ? max(max(diffuse.r, diffuse.g), diffuse.b) > 1.01 - metallic : Fumen_CascadeAt(pos, 1.0) != 0) metallic = 0.0;
             if (!exact) diffuse = albedo * (1.0 - metallic);
             f0 = mix(f0, albedo, metallic);
         }

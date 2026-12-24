@@ -197,18 +197,20 @@ def save(folder, name, mesh):
     face = np.cross(p[f[:, 1]] - p[f[:, 0]], p[f[:, 2]] - p[f[:, 0]])
     keep = np.linalg.norm(face, axis=1) > 1e-12
     f, face = f[keep], face[keep]
-    # Average normals by position, but only over faces within 50 degrees, so carved edges stay sharp.
+    # Average normals by position, but only over faces within 50 degrees of each other, so carved edges stay sharp.
     unit = face / np.linalg.norm(face, axis=1, keepdims=True)
     _, weld = np.unique(np.round(p, 5), axis=0, return_inverse=True)
     weld = weld.ravel()
     corner = weld[f]
-    smooth = np.zeros((weld.max() + 1, 3))
-    for k in range(3):
-        np.add.at(smooth, corner[:, k], face)
-    smooth /= np.maximum(np.linalg.norm(smooth, axis=1, keepdims=True), 1e-12)
-    normals = smooth[corner]
-    sharp = np.einsum("ijk,ik->ij", normals, unit) < .64
-    normals = np.where(sharp[..., None], unit[:, None, :], normals)
+    order = np.argsort(corner.ravel(), kind="stable")  # face corners, grouped by position
+    count = np.bincount(corner.ravel())
+    first, count = (np.cumsum(count) - count)[corner.ravel()], count[corner.ravel()]
+    own = np.repeat(np.arange(corner.size), count)
+    other = order[np.repeat(first - np.cumsum(count) + count, count) + np.arange(len(own))] // 3
+    near = np.einsum("ij,ij->i", unit[own // 3], unit[other]) > .64
+    normals = np.zeros((corner.size, 3))
+    np.add.at(normals, own[near], face[other[near]])
+    normals = (normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)).reshape(-1, 3, 3)
     table, index = np.unique(np.round(normals.reshape(-1, 3), 3), axis=0, return_inverse=True)
     index = index.reshape(-1, 3)
     # Texture coordinates in meters, projected along each face's main axis.
