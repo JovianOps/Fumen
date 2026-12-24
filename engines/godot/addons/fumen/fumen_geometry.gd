@@ -6,7 +6,7 @@ extends Node
 ## thread and uploads changes for the render thread. Add one per scene.
 ## Mesh data uploads once per mesh. Adding, removing or moving an object only touches that object.
 
-const FLOATS := 20 # per instance: world rows 0-2; albedo, winding sign; emission, metallic (+2 = two-sided)
+const FLOATS := 20 # per instance: world rows 0-2; albedo, (1 + roughness) * winding sign; emission, metallic (+2 = two-sided)
 const CHUNK_TRIANGLES := 64 # one voxelize workgroup
 const MAX_INSTANCES := 32766 # FUMEN_MAX_INSTANCES
 const MAX_LIGHTS := 32
@@ -243,6 +243,7 @@ func _material(material: Material, mirrored: bool) -> PackedFloat32Array:
 	var albedo := Color(0.5, 0.5, 0.5)
 	var emission := Color.BLACK
 	var extra := 0.0
+	var side := 1.8 # 1 + roughness
 	var m := material as BaseMaterial3D
 	if m:
 		albedo = m.albedo_color.srgb_to_linear()
@@ -254,9 +255,10 @@ func _material(material: Material, mirrored: bool) -> PackedFloat32Array:
 				var c := _texture_color(m.emission_texture)
 				emission = emission + c if m.emission_operator == BaseMaterial3D.EMISSION_OP_ADD else emission * c
 			emission *= m.emission_energy_multiplier
+		side = 1.0 + m.roughness
 		extra = m.metallic + (2.0 if m.cull_mode == BaseMaterial3D.CULL_DISABLED else 0.0)
 	# Godot front faces wind clockwise, so the voxelizer swaps two corners unless the transform mirrors them.
-	return PackedFloat32Array([albedo.r, albedo.g, albedo.b, 1.0 if mirrored else -1.0, emission.r, emission.g, emission.b, extra])
+	return PackedFloat32Array([albedo.r, albedo.g, albedo.b, side if mirrored else -side, emission.r, emission.g, emission.b, extra])
 
 
 # Average color, linear. White until its turn comes: reading a texture back is slow, so one is done per frame.

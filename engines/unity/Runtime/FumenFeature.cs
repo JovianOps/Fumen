@@ -49,7 +49,7 @@ namespace Fumen
             [Tooltip("Also set Lighting > Environment Reflections > Intensity to 0, or the sky reflects twice.")]
             public bool reflections = true;
             [Tooltip("Rougher surfaces reuse the bounce light, which costs nothing extra.")]
-            [Range(0.1f, 1)] public float reflectionMaxRoughness = 0.5f;
+            [Range(0.1f, 1)] public float reflectionMaxRoughness = 0.4f;
         }
 
         /// <summary>Picks up spawned or removed objects this frame instead of within a second.</summary>

@@ -49,7 +49,7 @@ float4 Fumen_Reflect(float2 uv, FumenTraceParams p, float3 camera, float roughne
         c = Fumen_Color(suv);
     else
         c = p.worldSteps > 0 ? FUMEN_WORLD_REFLECT(pos, n, dir, roughness * roughness, jitter) : float3(0.0, 0.0, 0.0);
-    return float4(min(c, float3(16.0, 16.0, 16.0)), roughness);
+    return float4(Fumen_Limit(c), roughness);
 }
 
 #endif

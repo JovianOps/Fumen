@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from make_palace import TAU, box, drape, floor, grid, join, lathe, save
+from make_palace import TAU, box, drape, grid, join, lathe, save
 
 BAY, BAYS, NAVE, SIDE = 4.0, 12, 7.0, 12.0   # bay length, bays, pillar row and outer wall distance from the middle
 EAVE, RIDGE, GAP = 6.4, 14.8, 1.3            # roof height at the wall and at the smoke opening, half width of the opening
@@ -27,7 +27,7 @@ def move(mesh, offset=(0, 0, 0), yaw=0, pitch=0, roll=0, scale=1.0):
     X = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
     Z = np.array([[np.cos(b), -np.sin(b), 0], [np.sin(b), np.cos(b), 0], [0, 0, 1]])
     Y = np.array([[np.cos(c), 0, np.sin(c)], [0, 1, 0], [-np.sin(c), 0, np.cos(c)]])
-    return mesh[0] * scale @ (Y @ Z @ X).T + offset, mesh[1], mesh[2]
+    return mesh[0] * scale @ (Y @ Z @ X).T + offset, mesh[1], mesh[2] * scale
 
 
 def tube(points, radii, around=16, along=48, carve=None, flat=1.0):
@@ -67,7 +67,7 @@ def ball(center, radius, around=32, along=20, ripple=None):
     r = np.broadcast_to(radius, 3)
     s = np.linspace(-np.pi / 2, np.pi / 2, along + 1)
     p, f, t = lathe(np.stack([np.cos(s), np.sin(s)], 1), around, along, ripple)
-    return p * r + center, f, t
+    return p * r + center, f, t * r.mean()
 
 
 def braid(strands, turns, depth):
@@ -118,7 +118,7 @@ def shield_front(r=.75, around=64, along=30):
     p, f, t = lathe(prof, around, along)
     rad, a = np.hypot(p[:, 0], p[:, 2]), np.arctan2(p[:, 2], p[:, 0])
     p[:, 1] += .025 * (np.cos(a * 8 + rad * 5) > .55) * (rad > r * .33) * (rad < r * .9) * (p[:, 1] > 0)
-    return p, f, t
+    return p, f, .5 + p[:, [0, 2]] * [.48 / r, -.48 / r]   # the texture shows the whole shield from the front
 
 
 def shield_roof():
@@ -223,15 +223,44 @@ def bed(w, d, n):
 
 
 def flame(height=1.0, seed=0):
-    """A few twisting tongues of fire."""
+    """Many thin tongues of fire that lean together and curl at the tips. V runs from the root to the tip."""
     rng = np.random.default_rng(seed)
     parts = []
-    for k in range(5):
-        a, h, q = k * 1.3 + rng.uniform(0, 1), height * rng.uniform(.55, 1), rng.uniform(0, 6)
-        x, z = .2 * np.cos(a), .2 * np.sin(a)
-        pts = [(x + .1 * t * np.sin(t * 5 + q), .2 + t * h, z + .1 * t * np.cos(t * 4 + q)) for t in np.linspace(0, 1, 6)]
-        parts.append(tube(pts, [.05, .13, .12, .08, .04, .004], 16, 30, lambda a, t: 1 + .15 * np.sin(a * 3 + t * 12)))
+    for k in range(15):
+        far = np.sqrt((k + .5) / 15)
+        a, h, q = k * 2.4 + rng.uniform(0, .6), height * (1.12 - .72 * far) * rng.uniform(.75, 1.1), rng.uniform(0, 6)
+        x, z, w = .27 * far * np.cos(a), .27 * far * np.sin(a), rng.uniform(.7, 1.1) * (1.1 - .4 * far)
+        pts = [(x * (1 - .55 * t) + .13 * t ** 1.3 * np.sin(t * 6 + q), .17 + t * h, z * (1 - .55 * t) + .13 * t ** 1.3 * np.cos(t * 5 + q)) for t in np.linspace(0, 1, 9)]
+        p, f, _ = tube(pts, np.array([.05, .085, .1, .09, .07, .05, .032, .016, .002]) * w, 14, 40, lambda a, t: 1 + .16 * np.sin(a * 2 + t * 9), rng.uniform(.5, .8))
+        v, u = np.meshgrid(np.concatenate([[0], np.linspace(0, 1, 41), [1]]), np.linspace(0, 1, 15) + k * .37, indexing="ij")
+        parts.append((p, f, np.stack([u.ravel(), .01 + .98 * v.ravel()], 1)))
     return join(*parts)
+
+
+def flagstones():
+    """Worn floor, one bay. The texture holds the stones and covers exactly one bay."""
+    p, f, _ = grid(lambda u, v: ((v - .5) * BAY, 0 * u, (u - .5) * BAY), 4, 4)
+    return join((p, f, p[:, [0, 2]] * [1, -1] / BAY + .5), box(0, -.3, 0, BAY, .29, BAY))
+
+
+def banner():
+    """The palace drape with one picture over the whole cloth."""
+    p, f, _ = drape()
+    v, u = np.meshgrid(np.linspace(0, 1, 61), np.linspace(0, 1, 161))
+    front = np.stack([u.ravel(), v.ravel()], 1)
+    return p, f, np.concatenate([front, front * [-1, 1] + [1, 0]])
+
+
+BARREL = [(0, 0), (.27, 0), (.3, .02), (.355, .28), (.37, .46), (.355, .64), (.3, .9), (.27, .92), (.27, .86), (0, .86)]
+
+
+def barrel():
+    return lathe(BARREL, 96, 48, lambda a, v: 1 - .035 * (np.abs(np.sin(a * 8)) < .09))
+
+
+def barrel_hoops():
+    ring = lambda y, r: lathe([(r - .02, y), (r + .012, y), (r + .012, y + .055), (r - .02, y + .055), (r - .02, y)], 64, 8)
+    return join(ring(.07, .315), ring(.24, .352), ring(.62, .358), ring(.8, .324))
 
 
 def logs():
@@ -348,11 +377,11 @@ def brazier():
     return join(*parts)
 
 
-WOOD, OAK, SLATE, ROCK, GOLD, IRON, RED, BLUE, COAL, FIRE = "wood", "oak", "slate", "rock", "gold", "iron", "red", "blue", "coal", "fire"
-MATERIALS = {  # linear base color, metallic, roughness, emitted light
-    WOOD: [.23, .115, .05, 0, .7], OAK: [.40, .24, .12, 0, .6], SLATE: [.17, .17, .18, 0, .4], ROCK: [.36, .34, .31, 0, .85], GOLD: [.90, .62, .25, 1, .3],
-    IRON: [.16, .16, .17, 1, .5], RED: [.55, .03, .03, 0, .9], BLUE: [.03, .10, .45, 0, .9],
-    COAL: [.02, .02, .02, 0, 1, 14, 3.6, .6], FIRE: [.02, .02, .02, 0, 1, 24, 9, 1.8],
+WOOD, OAK, SLATE, ROCK, GOLD, IRON, COAL, FIRE = "wood", "oak", "slate", "rock", "gold", "iron", "coal", "fire"
+FLAG, SHIELDS, BANNERS = "flag", ("shield_red", "shield_gold", "shield_blue"), ("banner_red", "banner_blue")
+MATERIALS = {  # texture repeats per meter across and along the grain (0 = the part brings its own), strength of the light it sends out
+    WOOD: [1, .5, 0], OAK: [1, .5, 0], SLATE: [.5, .5, 0], ROCK: [1, 1, 0], GOLD: [2, 2, 0], IRON: [2, 2, 0], FLAG: [0, 0, 0],
+    **{name: [0, 0, 0] for name in SHIELDS + BANNERS}, COAL: [1, 1, 60], FIRE: [0, 0, 64],
 }
 
 
@@ -368,16 +397,16 @@ def layout():
     for j in range(BAYS):
         z = (j + .5) * BAY - half
         for i in range(6):
-            put("floor", SLATE if (i + j) % 2 else ROCK, (i - 2.5) * BAY, 0, z)
+            put("floor", FLAG, (i - 2.5) * BAY, 0, z, (i * 7 + j * 5) % 4 * 90)
         for s in (-1, 1):
-            put("shield_roof", GOLD, s * (SIDE + .2), EAVE, z, 0 if s > 0 else 180)
+            put("shield_roof", SHIELDS[1], s * (SIDE + .2), EAVE, z, 0 if s > 0 else 180)
             put("roof_boards", WOOD, s * (SIDE + .2), EAVE, z, 0 if s > 0 else 180)
             put("purlin", WOOD, s * NAVE, 0, z)
             put("plank_wall", OAK, s * (SIDE + .1), 0, z, -90 if s > 0 else 90)
             put("wall_foot", ROCK, s * (SIDE + .1), 0, z, -90 if s > 0 else 90)
-            put("wall_shield", (RED, GOLD, BLUE)[j % 3], s * (SIDE - .2), 4.1, z, -90 if s > 0 else 90)
+            put("wall_shield", SHIELDS[j % 3], s * (SIDE - .2), 4.1, z, -90 if s > 0 else 90)
             put("wall_spears", IRON, s * (SIDE - .16), 4.1, z, -90 if s > 0 else 90)
-            put("drape", RED if (j + (s > 0)) % 2 else BLUE, s * NAVE, 8.9, z, 90)
+            put("drape", BANNERS[(j + (s < 0)) % 2], s * NAVE, 8.9, z, 90)
             if 1 <= j <= 9:
                 put("table", OAK, s * 4.3, 0, z)
                 put("feast", GOLD, s * 4.3, 0, z)
@@ -398,16 +427,20 @@ def layout():
         put("logs", WOOD, 0, 0, z)
         for k in range(4):
             put("flame_b" if k % 2 else "flame_a", FIRE, 0, .12, z + (k - 1.5) * 1.45, k * 77)
+    for x, y, z in ((11.2, 0, 13.2), (11.25, 0, 12.4), (10.5, 0, 12.7), (11.2, .92, 12.8), (11.2, 0, 3.0), (11.15, 0, 2.2), (11.2, 0, -9.0), (10.45, 0, -8.7), (11.2, 0, -8.2)):
+        for s in (-1, 1):
+            put("barrel", OAK, s * x, y, z, 50 * x + 70 * z)
+            put("barrel_hoops", IRON, s * x, y, z)
     put("dais", SLATE, 0, 0, -20)
     put("throne", GOLD, 0, .88, -21.2)
     put("odin", ROCK, 0, .88, -21.2)
     put("world_tree", GOLD, 0, .0, -23.75)
     for s in (-1, 1):
         put("raven", IRON, s * .95, 4.32, -21.9, 15 * s)
-        for z in (-15.5, -19.5):
-            put("brazier", IRON, s * 5.4, 0, z)
-            put("brazier_coals", COAL, s * 5.4, 1.06, z)
-            put("flame_a", FIRE, s * 5.4, 1.1, z, 40 * s)
+        for x, z in ((5.4, -15.5), (5.4, -19.5), (10.2, 8), (10.2, -2), (10.2, -13)):
+            put("brazier", IRON, s * x, 0, z)
+            put("brazier_coals", COAL, s * x, 1.06, z)
+            put("flame_a", FIRE, s * x, 1.1, z, 40 * s)
     return out
 
 
@@ -416,15 +449,15 @@ def parts():
     crossed = join(*[move(spear(3.4), (s * 1.12, -1.3, 0), roll=s * 41) for s in (-1, 1)])
     round_bed = lathe([(0, 0), (.36, .06), (.3, .2), (.15, .27), (0, .28)], 40, 20, lambda a, v: 1 + .08 * np.sin(a * 7 + v * 9))
     return dict(pillar=pillar(), pillar_foot=pillar_foot(), pillar_bands=pillar_bands(), dragon=dragon(), shield_roof=shield_roof(), roof_boards=roof_boards(), truss=truss(),
-                purlin=purlin(), plank_wall=plank_wall(), wall_foot=wall_foot(), wall_shield=upright, wall_spears=crossed, gable_door=gable(True), gable=gable(False), floor=floor(),
-                hearth=hearth(), coals=bed(1.6, 5.9, 60), logs=logs(), flame_a=flame(1.05, 1), flame_b=flame(.8, 2), table=table(), feast=feast(), drape=drape(), raven=raven(),
+                purlin=purlin(), plank_wall=plank_wall(), wall_foot=wall_foot(), wall_shield=upright, wall_spears=crossed, gable_door=gable(True), gable=gable(False), floor=flagstones(),
+                hearth=hearth(), coals=bed(1.6, 5.9, 60), logs=logs(), flame_a=flame(1.05, 1), flame_b=flame(.8, 2), table=table(), feast=feast(), drape=banner(), barrel=barrel(), barrel_hoops=barrel_hoops(), raven=raven(),
                 odin=odin(), throne=throne(), dais=dais(), world_tree=world_tree(), brazier=brazier(), brazier_coals=round_bed)
 
 
 def main():
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=True)
-    counts = {name: save(folder, name, mesh) for name, mesh in parts().items()}
+    counts = {name: save(folder, name, mesh, True) for name, mesh in parts().items()}
     items = layout()
     (folder / "layout.json").write_text(json.dumps({"materials": MATERIALS, "cameras": CAMERAS, "items": items}, default=float))
     print(counts)

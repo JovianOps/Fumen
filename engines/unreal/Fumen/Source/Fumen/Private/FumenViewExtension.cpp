@@ -19,7 +19,7 @@
 #include "SystemTextures.h"
 
 // Units are centimeters (Unreal world units).
-static TAutoConsoleVariable<int32> CVarEnable(TEXT("r.Fumen"), 1, TEXT("Enable Fumen global illumination and reflections."), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<int32> CVarEnable(TEXT("r.Fumen"), 1, TEXT("Global illumination and reflections. 0 off, 1 Fumen Fast, 2 Fumen Ultra: more realistic, many times slower, needs over 1 GB of video memory."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarIntensity(TEXT("r.Fumen.Intensity"), 1.f, TEXT("Bounce light strength; 1 is physically right."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarAO(TEXT("r.Fumen.AOStrength"), 0.f, TEXT("Extra darkening where rays hit nearby geometry."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarRays(TEXT("r.Fumen.RaysPerPixel"), 1, TEXT("Rays per trace pixel."), ECVF_RenderThreadSafe);
@@ -30,19 +30,26 @@ static TAutoConsoleVariable<int32> CVarHalfRes(TEXT("r.Fumen.HalfRes"), 1, TEXT(
 static TAutoConsoleVariable<float> CVarTemporalBlend(TEXT("r.Fumen.TemporalBlend"), 0.1f, TEXT("Weight of the new frame while light changes."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarDenoiseRadius(TEXT("r.Fumen.DenoiseRadius"), 1.5f, TEXT("Denoise radius in trace pixels; 0 disables."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarDenoisePasses(TEXT("r.Fumen.DenoisePasses"), 3, TEXT("Denoise passes, each twice as wide as the last."), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<float> CVarContact(TEXT("r.Fumen.ContactShadows"), 25.f, TEXT("Reach of the small shadows put back into the bounce light after denoising (cm); 0 disables."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarWorld(TEXT("r.Fumen.WorldFallback"), 1, TEXT("Keep lit voxels of the scene, for light from surfaces off screen, sky occlusion and more than one bounce."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarReflections(TEXT("r.Fumen.Reflections"), 1, TEXT("Trace reflections."), ECVF_RenderThreadSafe);
-static TAutoConsoleVariable<float> CVarReflectionRoughness(TEXT("r.Fumen.ReflectionMaxRoughness"), 0.5f, TEXT("Rougher surfaces reflect the bounce light instead of tracing."), ECVF_RenderThreadSafe);
+static TAutoConsoleVariable<float> CVarReflectionRoughness(TEXT("r.Fumen.ReflectionMaxRoughness"), 0.4f, TEXT("Rougher surfaces reflect the bounce light instead of tracing."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarVoxelRes(TEXT("r.Fumen.VoxelResolution"), 64, TEXT("Voxels per axis of each window (32-128)."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<float> CVarVoxelSize(TEXT("r.Fumen.VoxelSize"), 12.5f, TEXT("Finest voxel size (cm); the other two windows use 4x and 16x."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarUpdates(TEXT("r.Fumen.SurfaceUpdates"), 8192, TEXT("Voxel faces relit per window per frame."), ECVF_RenderThreadSafe);
 static TAutoConsoleVariable<int32> CVarBounceRays(TEXT("r.Fumen.BounceRays"), 1, TEXT("Bounce rays per relit face."), ECVF_RenderThreadSafe);
-static TAutoConsoleVariable<int32> CVarMaxTriangles(TEXT("r.Fumen.MaxTriangles"), 500000, TEXT("Triangles voxelized at most, counting every instance."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarMaxTriangles(TEXT("r.Fumen.MaxTriangles"), 2000000, TEXT("Triangles voxelized at most, counting every instance."), ECVF_Default);
 
 static constexpr float CascadeScale = 4.f;
+// Fumen Ultra raises these settings to at least this quality; the rest stay as set.
+static bool IsUltra() { return CVarEnable.GetValueOnAnyThread() > 1; }
+template <typename T> static T AtLeast(TAutoConsoleVariable<T>& Setting, T Ultra) { const T Value = Setting.GetValueOnAnyThread(); return IsUltra() ? FMath::Max(Value, Ultra) : Value; }
+template <typename T> static T AtMost(TAutoConsoleVariable<T>& Setting, T Ultra) { const T Value = Setting.GetValueOnAnyThread(); return IsUltra() ? FMath::Min(Value, Ultra) : Value; }
+
 static constexpr int32 OriginSnap = 4;        // windows move in steps, so walking does not re-voxelize every frame
 static constexpr int32 MaxLights = 32;
 static constexpr int32 LightStride = 4;       // float4 per light
+static constexpr float SharpFrames = 24.f;     // pixels that averaged more get less blur
 static constexpr float SettledFrames = 128.f; // averaged once nothing in the scene changes
 
 // One parameter struct for every kernel; each pass fills what it uses and the rest is stripped.
@@ -60,6 +67,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FFumenParameters, )
 	SHADER_PARAMETER(FVector4f, FumenSkyColor)
 	SHADER_PARAMETER(FVector4f, FumenSettle)
 	SHADER_PARAMETER(FVector4f, FumenBlur)
+	SHADER_PARAMETER(float, FumenLimit)
+	SHADER_PARAMETER(float, FumenCrease)
 	SHADER_PARAMETER(int32, FumenGroupStart)
 	SHADER_PARAMETER_TEXTURE(TextureCube, FumenSky)
 	SHADER_PARAMETER_SAMPLER(SamplerState, FumenSkySampler)
@@ -158,13 +167,13 @@ struct FFumenViewExtension::FFrame
 	FFrame(FRDGBuilder& InGraphBuilder, const FViewInfo& InView, FFumenSceneData& InScene, FViewHistory& InHistory)
 		: GraphBuilder(InGraphBuilder), View(InView), Scene(InScene), History(InHistory), ShaderMap(GetGlobalShaderMap(InView.GetFeatureLevel()))
 	{
-		const int32 Div = CVarHalfRes.GetValueOnRenderThread() ? 2 : 1;
+		const int32 Div = AtMost(CVarHalfRes, 0) ? 2 : 1;
 		TraceSize = FIntPoint(FMath::Max(1, View.ViewRect.Width() / Div), FMath::Max(1, View.ViewRect.Height() / Div));
 		Common.View = View.ViewUniformBuffer;
 		Common.FumenParams = FVector4f(CVarIntensity.GetValueOnRenderThread(), CVarAO.GetValueOnRenderThread(),
 			CVarMaxDistance.GetValueOnRenderThread(), CVarThickness.GetValueOnRenderThread());
-		Common.FumenParams2 = FVector4f(FMath::Clamp(CVarRays.GetValueOnRenderThread(), 1, 8), FMath::Clamp(CVarSteps.GetValueOnRenderThread(), 4, 64),
-			0, CVarReflections.GetValueOnRenderThread() ? FMath::Clamp(CVarReflectionRoughness.GetValueOnRenderThread(), 0.f, 1.f) : 0.f);
+		Common.FumenParams2 = FVector4f(FMath::Clamp(AtLeast(CVarRays, 4), 1, 8), FMath::Clamp(AtLeast(CVarSteps, 64), 4, 64),
+			0, CVarReflections.GetValueOnRenderThread() ? FMath::Clamp(AtLeast(CVarReflectionRoughness, 1.f), 0.f, 1.f) : 0.f);
 		Common.FumenTexel = FVector4f(1.f / TraceSize.X, 1.f / TraceSize.Y, TraceSize.X, TraceSize.Y);
 		Common.FumenMisc = FVector4f(View.Family->FrameNumber % 1024, 0, 0, 1);
 		Common.FumenPreViewTranslation = FVector3f(View.ViewMatrices.GetPreViewTranslation());
@@ -177,8 +186,8 @@ struct FFumenViewExtension::FFrame
 
 	void SetCascades()
 	{
-		Common.FumenScene = FVector4f(History.Resolution, FMath::Clamp(CVarUpdates.GetValueOnRenderThread(), 64, 1 << 20),
-			FMath::Clamp(CVarBounceRays.GetValueOnRenderThread(), 1, 8), History.Lights.Num() / LightStride);
+		Common.FumenScene = FVector4f(History.Resolution, FMath::Clamp(AtLeast(CVarUpdates, 32768), 64, 1 << 20),
+			FMath::Clamp(AtLeast(CVarBounceRays, 2), 1, 8), History.Lights.Num() / LightStride);
 		for (int32 c = 0; c < Cascades; c++)
 		{
 			Common.FumenCascade[c] = FVector4f(History.Origin[c].X, History.Origin[c].Y, History.Origin[c].Z, History.Size[c]);
@@ -227,7 +236,7 @@ struct FFumenViewExtension::FFrame
 	FRDGTextureRef Accumulate(const TCHAR* Name, FRDGTextureRef Samples, FScreenHistory& Kept, float Settled)
 	{
 		FRDGTextureRef Result = Screen(TEXT("Fumen.Accumulated"));
-		FRDGTextureRef Info = Screen(TEXT("Fumen.Info"), PF_G16R16F);
+		Info = Screen(TEXT("Fumen.Info"), PF_G16R16F);
 		const float Least = 1.f / FMath::Clamp(CVarTemporalBlend.GetValueOnRenderThread(), 0.001f, 1.f);
 		FFumenParameters* P = Params();
 		P->FumenInput = Samples;
@@ -242,12 +251,15 @@ struct FFumenViewExtension::FFrame
 		return Result;
 	}
 
+	FRDGTextureRef Info = nullptr; // of the last Accumulate
+
 	FRDGTextureRef Blur(const TCHAR* Name, FRDGTextureRef Source, float Radius, bool bByRoughness)
 	{
 		FRDGTextureRef Result = Screen(TEXT("Fumen.Filtered"));
 		FFumenParameters* P = Params();
 		P->FumenInput = Source;
-		P->FumenBlur = FVector4f(Radius, bByRoughness ? 1 : 0, 0, 0);
+		P->FumenInfo = Info;
+		P->FumenBlur = FVector4f(Radius, bByRoughness ? 1 : 0, SharpFrames, 0);
 		AddScreen<FFumenDenoiseCS>(Name, P, Result);
 		return Result;
 	}
@@ -365,6 +377,7 @@ void FFumenViewExtension::PostRenderBasePassDeferred_RenderThread(FRDGBuilder& G
 	P->FumenSeen = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(Scene->Seen));
 	P->FumenMaterialsRW = GraphBuilder.CreateUAV(GraphBuilder.RegisterExternalBuffer(Scene->Materials));
 	F.Add<FFumenLearnResolveCS>(TEXT("LearnResolve"), P, FIntVector(FFumenGeometry::MaxMaterials / 64, 1, 1));
+	Scene->WatchLamps(GraphBuilder);
 }
 
 // The nearest lamps. OutSun (sun direction, sun color, sky color) only serves to notice changes.
@@ -405,7 +418,7 @@ void FFumenViewExtension::UpdateSurfaces(FFrame& F)
 {
 	FRDGBuilder& GraphBuilder = F.GraphBuilder;
 	FViewHistory& H = F.History;
-	const int32 N = FMath::Clamp(FMath::RoundUpToPowerOfTwo(CVarVoxelRes.GetValueOnRenderThread()), 32, 128);
+	const int32 N = FMath::Clamp(FMath::RoundUpToPowerOfTwo(AtLeast(CVarVoxelRes, 128)), 32, 128);
 	if (H.Resolution != N || H.Scene.Pin() != Scene)
 	{
 		const auto Make = [&](const TCHAR* Name, int32 X, int32 Y, int32 Z, EPixelFormat Format)
@@ -487,7 +500,7 @@ void FFumenViewExtension::UpdateSurfaces(FFrame& F)
 	{
 		RDG_EVENT_SCOPE(GraphBuilder, "Fumen Voxelize");
 		const int32 c = Rebuild;
-		FRDGTextureRef Coverage = GraphBuilder.CreateTexture(FRDGTextureDesc::Create3D(FIntVector(N, N, N * 6), PF_R32_SINT, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV), TEXT("Fumen.Coverage"));
+		FRDGTextureRef Coverage = GraphBuilder.CreateTexture(FRDGTextureDesc::Create3D(FIntVector(N * 5, N, N * 6), PF_R32_SINT, FClearValueBinding::Black, TexCreate_ShaderResource | TexCreate_UAV), TEXT("Fumen.Coverage"));
 		FRDGTextureRef Scratch[2];
 		for (FRDGTextureRef& Texture : Scratch)
 		{
@@ -530,6 +543,8 @@ void FFumenViewExtension::UpdateSurfaces(FFrame& F)
 		P->FumenDistanceRW = F.UAV(H.Distance);
 		P->FumenFaceCount = GraphBuilder.CreateUAV(FaceCount);
 		P->FumenFaceListRW = GraphBuilder.CreateUAV(FaceList);
+		P->FumenInstances = F.Buffer(F.Scene.InstanceBuffer);
+		P->FumenMaterials = F.Buffer(F.Scene.Materials);
 		F.Add<FFumenListCS>(TEXT("List"), P, Groups);
 	}
 
@@ -664,6 +679,9 @@ void FFumenViewExtension::PrePostProcessPass_RenderThread(FRDGBuilder& GraphBuil
 	F.Common.FumenVelocity = SceneTextures->GBufferVelocityTexture ? SceneTextures->GBufferVelocityTexture : GSystemTextures.GetBlackDummy(GraphBuilder);
 
 	const float Settled = H.Settled();
+	// A few frames cannot average the brightest fires without sparkling; many can, and then the light keeps its full energy.
+	F.Common.FumenLimit = FMath::Lerp(16.f, 128.f, Settled);
+	F.Common.FumenCrease = CVarAO.GetValueOnRenderThread() > 0 ? 0.f : FMath::Max(CVarContact.GetValueOnRenderThread(), 0.f);
 	FRDGTextureRef Geometry2D = F.Screen(TEXT("Fumen.Geometry"));
 	F.AddScreen<FFumenPrepareCS>(TEXT("Prepare"), F.Params(), Geometry2D);
 	F.Common.FumenGeometry = Geometry2D;

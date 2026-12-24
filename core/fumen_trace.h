@@ -13,6 +13,17 @@
 #ifndef FUMEN_TRACE
 #define FUMEN_TRACE
 
+// Brightest single sample, against fireflies. Adapters can raise it once many frames are averaged.
+#ifndef FUMEN_LIMIT
+#define FUMEN_LIMIT 16.0
+#endif
+
+// Limits the brightness, not each channel: fire stays orange instead of turning yellow.
+float3 Fumen_Limit(float3 c)
+{
+    return c * min(1.0, FUMEN_LIMIT / max(max(max(c.r, c.g), c.b), 0.00001));
+}
+
 struct FumenTraceParams
 {
     float2 pixel;       // pixel coordinate at trace resolution (noise seed)
@@ -141,14 +152,14 @@ float4 Fumen_Trace(float2 uv, FumenTraceParams p)
         {
             // Back-facing hits add no light but still occlude.
             float facing = saturate(dot(Fumen_Normal(suv), -dir) * 4.0);
-            gi += min(Fumen_Color(suv), float3(16.0, 16.0, 16.0)) * facing;
+            gi += Fumen_Limit(Fumen_Color(suv)) * facing;
             hits += 1.0;
         }
 
         // Missed or left the screen: continue in world space. Adds light only, no AO,
         // so long-range voxel hits do not darken the image.
         if (!hit && p.worldSteps > 0)
-            gi += min(FUMEN_WORLD_TRACE(posWS, n, dir, jitter), float3(16.0, 16.0, 16.0));
+            gi += Fumen_Limit(FUMEN_WORLD_TRACE(posWS, n, dir, jitter));
     }
     return float4(gi / float(p.rays), hits / float(p.rays));
 }

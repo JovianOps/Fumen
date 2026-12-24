@@ -47,7 +47,7 @@ const ORIGIN_SNAP := 4
 ## Off saves about a quarter of the cost. Turn off the environment's reflected light too, or the sky reflects twice.
 @export var reflections := true
 ## Rougher surfaces reuse the bounce light, which costs nothing extra.
-@export_range(0.1, 1.0) var reflection_max_roughness := 0.5
+@export_range(0.1, 1.0) var reflection_max_roughness := 0.4
 
 var _rd: RenderingDevice
 var _shaders := {}
@@ -297,7 +297,7 @@ func _voxelize(c: int, prev_origin: Vector3i, reset: bool) -> void:
 	_dispatch("distance", [_img(0, _scratch[1]), _img(1, _scratch[0])], vg, [], _push(origin, c, Vector3i.ZERO, 1))
 	_dispatch("distance", [_img(0, _scratch[0]), _img(1, _distance)], vg, [], _push(origin, c, Vector3i.ZERO, 2))
 	_rd.buffer_clear(_face_list, c * 4, 4)
-	_dispatch("surface_list", [_img(0, _faces), _img(1, _radiance), _img(2, _indirect), _buf(3, _face_list), _img(4, _distance), _img(5, _coverage)], vg, [],
+	_dispatch("surface_list", [_img(0, _faces), _img(1, _radiance), _img(2, _indirect), _buf(3, _face_list), _img(4, _distance), _img(5, _coverage), _buf(6, FumenGeometry.instances)], vg, [],
 			_push(origin, c, prev_origin, 1 if reset else 0))
 
 
@@ -311,7 +311,7 @@ func _create_scene(n: int) -> void:
 	fmt.height = n
 	fmt.depth = n * FACES
 	_faces = _rd.texture_create(fmt, RDTextureView.new())
-	fmt.width = n
+	fmt.width = n * 5 # coverage, how much of it glows, the sample points of both, then the light of the lamps
 	_coverage = _rd.texture_create(fmt, RDTextureView.new())
 	fmt.width = n * CASCADES
 	fmt.usage_bits = RenderingDevice.TEXTURE_USAGE_STORAGE_BIT

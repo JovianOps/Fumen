@@ -23,9 +23,11 @@
     #define frac fract
     #define saturate(x) clamp((x), 0.0, 1.0)
     #define mul(m, v) ((m) * (v))
+    #define FUMEN_FIRST_BIT(x) findLSB(x)
     #define FUMEN_LOOP
     #define FUMEN_UNROLL
 #else
+    #define FUMEN_FIRST_BIT(x) int(firstbitlow(x)) // number of the lowest set bit
     #define FUMEN_LOOP [loop]
     #define FUMEN_UNROLL [unroll]
 #endif

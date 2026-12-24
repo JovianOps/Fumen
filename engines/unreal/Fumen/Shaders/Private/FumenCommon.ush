@@ -33,7 +33,7 @@ Texture3D<int> FumenRadiance;
 #endif
 Texture3D<uint> FumenDistance;
 StructuredBuffer<float4> FumenInstances;
-StructuredBuffer<float4> FumenMaterials; // 2 per material, measured on screen: albedo, how much was seen; emission
+StructuredBuffer<float4> FumenMaterials; // 2 per material, measured on screen: share of light sent on, how much was seen; emission
 TextureCube FumenSky;
 SamplerState FumenSkySampler;
 float4 FumenSkyColor; // rgb, w = last mip
@@ -59,10 +59,11 @@ float3 Fumen_Sky(float3 d)
 int InstanceFlags(int instance) { return (int)abs(FumenInstances[instance * FUMEN_INSTANCE + 3].w) - 1; }
 bool InstanceTwoSided(int instance) { return (InstanceFlags(instance) & 1) != 0; }
 int MaterialOf(int instance) { return min(InstanceFlags(instance) >> 1, FUMEN_MATERIALS - 1); } // the last one is never measured
-float3 InstanceAlbedo(int instance)
+// Share of arriving light a surface sends on: paint, metal and clear layer together, as LearnCS measured it.
+float3 InstanceReflectance(int instance)
 {
     float4 seen = FumenMaterials[MaterialOf(instance) * 2];
-    return seen.a > 0 ? seen.rgb : FumenInstances[instance * FUMEN_INSTANCE + 3].rgb;
+    return seen.a > 0 ? seen.rgb : FumenInstances[instance * FUMEN_INSTANCE + 3].rgb + 0.04;
 }
 float3 InstanceEmission(int instance) { return FumenMaterials[MaterialOf(instance) * 2 + 1].rgb; }
 

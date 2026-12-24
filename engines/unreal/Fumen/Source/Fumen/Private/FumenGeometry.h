@@ -6,6 +6,7 @@
 #include "UObject/WeakObjectPtr.h"
 
 class FRDGBuilder;
+class FRHIGPUBufferReadback;
 class UMaterialInterface;
 class UStaticMesh;
 class UStaticMeshComponent;
@@ -24,9 +25,19 @@ struct FFumenSceneData
 	bool bMeshesDirty = false, bInstancesDirty = false, bChunksDirty = false;
 	int32 Version = 0; // changes whenever voxels are out of date
 
+	FFumenSceneData();
+	~FFumenSceneData();
+
 	void AppendMesh(FRHICommandListImmediate& RHICmdList, const FStaticMeshLODResources& LOD);
 	void Upload(FRDGBuilder& GraphBuilder);
+	/** Voxels treat lamps in their own way, so they are rebuilt once a material turns out to glow, or is switched. */
+	void WatchLamps(FRDGBuilder& GraphBuilder);
 	void Release();
+
+private:
+	TUniquePtr<FRHIGPUBufferReadback> LampReadback;
+	TArray<float> LampBrightness; // when the voxels were last built
+	bool bReadingLamps = false;
 };
 
 /**

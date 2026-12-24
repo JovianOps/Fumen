@@ -8,13 +8,18 @@
 #ifndef FUMEN_CONE
 #define FUMEN_CONE
 
-// Coverage of one finest voxel seen from a face: solid when the wall has a side facing there or directly away.
-// The far side of a wall is black, so light behind it stays behind it. bits = Fumen_LoadDistance value.
-float4 Fumen_ConeVoxel(int bits, int face, float3 radiance)
+// Coverage of one finest voxel seen from a face: the wall side facing there or directly away, as far as it fills the
+// voxel. A small flame then spills no more light on the voxels around it than it sends out itself.
+// The far side of a wall is black, so light behind it stays behind it.
+// word = Fumen_LoadFace of this face, radiance = what it sends out, away = Fumen_LoadFace of the opposite face.
+float4 Fumen_ConeVoxel(int word, float3 radiance, int away)
 {
-    if (bits < FUMEN_OCCUPIED) return float4(0.0, 0.0, 0.0, 0.0);
-    if (((bits >> face) & 1) != 0) return float4(radiance, 1.0);
-    return float4(0.0, 0.0, 0.0, ((bits >> (face ^ 1)) & 1) != 0 ? 1.0 : 0.0);
+    if (word != 0)
+    {
+        float solid = 1.0 - Fumen_FaceOpen(word);
+        return float4(radiance * solid, solid);
+    }
+    return float4(0.0, 0.0, 0.0, away != 0 ? 1.0 - Fumen_FaceOpen(away) : 0.0);
 }
 
 // Two voxels in a row, seen from the front one.
@@ -47,15 +52,7 @@ float3 Fumen_SurfaceTraceFiltered(float3 pos, float3 n, float3 dir, float apertu
     int c = Fumen_CascadeAt(pos, 1.0 + 4.0 * jitter);
     if (c >= FUMEN_CASCADES) return Fumen_Sky(dir);
     float3 origin = pos + n * (Fumen_CascadeSize(c) * FUMEN_START_BIAS);
-    FumenHit h = Fumen_SceneTrace(origin, dir, 1000000.0, c);
-    // Things thinner than a voxel or strongly curved do not fit their own voxels, so a ray can start inside them and
-    // see their dark side. A hit this close on the same object is that error, not a reflection.
-    float nearby = Fumen_CascadeSize(c) * 1.5;
-    if (h.hit && h.face >= 0 && h.t < nearby && Fumen_FaceInstance(Fumen_LoadFace(h.texel, h.cascade, h.face)) == Fumen_SurfaceInstance(pos, n))
-    {
-        origin += dir * nearby;
-        h = Fumen_SceneTrace(origin, dir, 1000000.0, c);
-    }
+    FumenHit h = Fumen_SceneTraceFrom(origin, dir, 1000000.0, c, Fumen_CascadeSize(c) * 1.5, pos, n);
     return Fumen_HitFiltered(h, origin + dir * h.t, dir, aperture * h.t, jitter);
 }
 

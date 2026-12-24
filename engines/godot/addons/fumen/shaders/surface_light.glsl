@@ -72,15 +72,16 @@ void main()
 
     // Unchanged light averages over more and more visits until it stands still. New faces start with short averages.
     ivec3 age_slot = slot + ivec3(0, 0, 6 * n);
-    int age = min(imageLoad(indirect_img, age_slot).r + 1, 255);
-    imageStore(indirect_img, age_slot, ivec4(age));
+    int aged = imageLoad(indirect_img, age_slot).r;
+    int age = min((aged & 255) + 1, 255);
+    imageStore(indirect_img, age_slot, ivec4((aged & ~255) | age));
     float young = 2.0 / float(age + 1);
     float keep = exp(-3.0 * float(push.prev_origin.w) / 255.0);
     vec2 dither = Fumen_Noise2(seed.yx + 17.0, frame.misc.x);
     int old_indirect = imageLoad(indirect_img, slot).r;
     int old_radiance = imageLoad(radiance_img, slot).r;
     vec3 indirect = old_indirect == 0 ? l.indirect : mix(Fumen_UnpackRadiance(old_indirect), l.indirect, max(max(0.2 * keep, 0.01), young));
-    vec3 radiance = Fumen_FaceRadiance(instances[instance * 5 + 3].rgb, l.direct + indirect) + instances[instance * 5 + 4].rgb;
+    vec3 radiance = Fumen_FaceRadiance(instances[instance * 5 + 3].rgb, abs(instances[instance * 5 + 3].w) - 1.0, l.direct + indirect) + instances[instance * 5 + 4].rgb * (float(aged >> 8) / 255.0);
     if (old_radiance != 0) radiance = mix(Fumen_UnpackRadiance(old_radiance), radiance, max(max(0.5 * keep, 0.03), young));
     imageStore(indirect_img, slot, ivec4(Fumen_PackRadianceDithered(indirect, dither.x)));
     imageStore(radiance_img, slot, ivec4(Fumen_PackRadianceDithered(radiance, dither.y)));

@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "MaterialShared.h"
 #include "Materials/MaterialInterface.h"
+#include "RHIGPUReadback.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RenderingThread.h"
@@ -94,8 +95,51 @@ void FFumenSceneData::Upload(FRDGBuilder& GraphBuilder)
 	bMeshesDirty = bInstancesDirty = bChunksDirty = false;
 }
 
+FFumenSceneData::FFumenSceneData() = default;
+FFumenSceneData::~FFumenSceneData() = default;
+
+void FFumenSceneData::WatchLamps(FRDGBuilder& GraphBuilder)
+{
+	const uint32 Size = FFumenGeometry::MaxMaterials * 2 * sizeof(FVector4f);
+	if (!LampReadback)
+	{
+		LampReadback = MakeUnique<FRHIGPUBufferReadback>(TEXT("Fumen.LampReadback"));
+		LampBrightness.Init(0.f, FFumenGeometry::MaxMaterials);
+	}
+	if (!bReadingLamps)
+	{
+		AddEnqueueCopyPass(GraphBuilder, LampReadback.Get(), GraphBuilder.RegisterExternalBuffer(Materials), Size);
+		bReadingLamps = true;
+		return;
+	}
+	if (!LampReadback->IsReady())
+	{
+		return;
+	}
+	bReadingLamps = false;
+	bool bChanged = false;
+	if (const FVector4f* Learned = static_cast<const FVector4f*>(LampReadback->Lock(Size)))
+	{
+		for (int32 i = 0; i < FFumenGeometry::MaxMaterials; i++)
+		{
+			const FVector4f& Glow = Learned[i * 2 + 1];
+			const float Now = (Glow.X + Glow.Y + Glow.Z) / 3.f;
+			float& Built = LampBrightness[i];
+			if (FMath::Max(Now, Built) > 0.02f && (Now > Built * 1.5f || Built > Now * 1.5f))
+			{
+				Built = Now;
+				bChanged = true;
+			}
+		}
+	}
+	LampReadback->Unlock();
+	Version += bChanged ? 1 : 0;
+}
+
 void FFumenSceneData::Release()
 {
+	LampReadback.Reset();
+	bReadingLamps = false;
 	VertexBuffer = IndexBuffer = InstanceBuffer = ChunkBuffer = Materials = Seen = nullptr;
 }
 

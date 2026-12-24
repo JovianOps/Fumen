@@ -358,6 +358,7 @@ namespace Fumen
             cmd.SetBufferData(v.faceCount, new[] { 0 }, 0, c, 1);
             SetOrigin(cmd, origin, c, d.prevOrigin, d.reset ? 1 : 0);
             cmd.SetComputeTextureParam(scene, list, "_FumenFacesRW", v.faces);
+            cmd.SetComputeBufferParam(scene, list, "_FumenInstances", geometry.Instances);
             cmd.SetComputeTextureParam(scene, list, "_FumenRadianceOut", v.radiance);
             cmd.SetComputeTextureParam(scene, list, "_FumenIndirectRW", v.indirect);
             cmd.SetComputeTextureParam(scene, list, "_FumenDistanceRW", v.distance);
@@ -522,7 +523,7 @@ namespace Fumen
             RTHandle New(string name, int x, int y, int z, GraphicsFormat format) => RTHandles.Alloc(x, y, slices: z, dimension: TextureDimension.Tex3D,
                 colorFormat: format, filterMode: FilterMode.Bilinear, wrapMode: TextureWrapMode.Clamp, enableRandomWrite: true, name: "Fumen_" + name);
             v.faces = New("Faces", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
-            v.coverage = New("Coverage", n, n, n * Faces, GraphicsFormat.R32_SInt);
+            v.coverage = New("Coverage", n * 5, n, n * Faces, GraphicsFormat.R32_SInt);
             v.radiance = New("Radiance", n * Cascades, n, n * Faces, GraphicsFormat.R32_SInt);
             v.indirect = New("Indirect", n * Cascades, n, n * Faces * 2, GraphicsFormat.R32_SInt);
             v.distance = New("Distance", n * Cascades, n, n, GraphicsFormat.R8_UInt);

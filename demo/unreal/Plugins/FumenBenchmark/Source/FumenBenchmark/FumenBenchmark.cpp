@@ -35,7 +35,7 @@ DEFINE_LOG_CATEGORY_STATIC(LogFumenBenchmark, Log, All);
 
 namespace
 {
-constexpr int32 Views = 4, Modes = 4, Prepare = 60, Settle = 240, Measure = 100;
+constexpr int32 Views = 4, Modes = 5, Prepare = 60, Settle = 240, Measure = 100;
 constexpr int32 WarmUp = 800; // after a change of mode. Lumen High needs several hundred frames to reach its full brightness.
 constexpr int32 ScoreW = 640, ScoreH = 360;
 struct FScene { const TCHAR* Name; const TCHAR* Views[Views]; };
@@ -49,7 +49,7 @@ const FScene& Scene()
 struct FMode { const TCHAR* Name; FKey Key; int32 Fumen, Lumen, Quality; };
 const FMode& Mode(int32 i)
 {
-	static const FMode List[Modes] = { { TEXT("No GI"), EKeys::O, 0, 0, 3 }, { TEXT("Fumen"), EKeys::F, 1, 0, 3 }, { TEXT("Lumen High"), EKeys::H, 0, 1, 2 }, { TEXT("Lumen Epic"), EKeys::E, 0, 1, 3 } };
+	static const FMode List[Modes] = { { TEXT("No GI"), EKeys::O, 0, 0, 3 }, { TEXT("Fumen Fast"), EKeys::F, 1, 0, 3 }, { TEXT("Fumen Ultra"), EKeys::U, 2, 0, 3 }, { TEXT("Lumen High"), EKeys::H, 0, 1, 2 }, { TEXT("Lumen Epic"), EKeys::E, 0, 1, 3 } };
 	return List[i];
 }
 FVector ToUnreal(double x, double y, double z) { return FVector(x, z, y) * 100.; }
@@ -57,7 +57,7 @@ FVector ToUnreal(double x, double y, double z) { return FVector(x, z, y) * 100.;
 
 class FFumenBenchmark : public IModuleInterface
 {
-	enum class EStage { Start, Prepare, WarmUp, Settle, Measure, Shot, Free };
+	enum class EStage { Start, Prepare, WarmUp, Settle, Measure, Shot, Photo, PhotoShot, Free };
 	EStage Stage = EStage::Start;
 	int32 Frame = 0, CurrentMode = 0, CurrentView = 0;
 	TArray<float> Times;
@@ -67,7 +67,9 @@ class FFumenBenchmark : public IModuleInterface
 	TWeakObjectPtr<ACameraActor> Camera;
 	TSharedPtr<STextBlock> Text;
 	FDelegateHandle Shot;
-	bool bShotDone = false, bQuit = false;
+	bool bShotDone = false, bQuit = false, bPhotos = false;
+	int32 Hurry = 1; // -benchhurry=4 waits a quarter of the frames, for quick tests of slow settings. Not for scores.
+	int32 Only = -1; // -benchonly=1 runs just that mode, for quick tests
 	FTSTicker::FDelegateHandle Ticker;
 
 	static FString References() { return FPaths::ProjectDir() / TEXT("Reference") / Scene().Name; }
@@ -82,6 +84,8 @@ class FFumenBenchmark : public IModuleInterface
 	{
 		if (!FApp::IsGame()) return;
 		bQuit = FParse::Param(FCommandLine::Get(), TEXT("benchquit"));
+		bPhotos = FParse::Param(FCommandLine::Get(), TEXT("benchphotos")); // also saves every view with film colors and glow, in Results/<scene>/Photos
+		 FParse::Value(FCommandLine::Get(), TEXT("benchonly="), Only); FParse::Value(FCommandLine::Get(), TEXT("benchhurry="), Hurry); Hurry = FMath::Max(Hurry, 1); if (Only >= Modes) Only = -1;
 		Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FFumenBenchmark::Tick));
 	}
 	virtual void ShutdownModule() override { FTSTicker::RemoveTicker(Ticker); }
@@ -92,9 +96,12 @@ class FFumenBenchmark : public IModuleInterface
 		if (!FFileHelper::LoadFileToString(Json, *(References() / TEXT("layout.json"))) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Layout)) return false;
 		const TArray<TSharedPtr<FJsonValue>>& Eyes = Layout->GetArrayField(TEXT("cameras")); if (Eyes.Num() != Views) return false;
 		for (int32 v = 0; v < Views; v++) for (int32 k = 0; k < 6; k++) Cameras[v][k] = Eyes[v]->AsArray()[k / 3]->AsArray()[k % 3]->AsNumber();
+		// -benchlight=sun, sky or fire keeps only that light, to find out which one is wrong. The score still uses the normal picture.
+		FString Light; const bool bAll = !FParse::Value(FCommandLine::Get(), TEXT("benchlight="), Light);
 		for (const TSharedPtr<FJsonValue>& Value : Layout->GetArrayField(TEXT("items")))
 		{
 			const TArray<TSharedPtr<FJsonValue>>& I = Value->AsArray(); const FString Part = I[0]->AsString(), Skin = I[1]->AsString();
+			if (!bAll && Light != TEXT("fire") && (Skin == TEXT("fire") || Skin == TEXT("coal"))) continue;
 			UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *FString::Printf(TEXT("/Game/%s/%s/StaticMeshes/%s.%s"), Scene().Name, *Part, *Part, *Part));
 			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *FString::Printf(TEXT("/Game/%s/M_%s.M_%s"), Scene().Name, *Skin, *Skin));
 			if (!Mesh || !Material) return false;
@@ -107,8 +114,8 @@ class FFumenBenchmark : public IModuleInterface
 		Dome->SetActorScale3D(FVector(4000)); M->SetCastShadow(false); M->bAffectDistanceFieldLighting = false; M->SetVisibleInRayTracing(false);
 
 		ADirectionalLight* Sun = W->SpawnActor<ADirectionalLight>(); UDirectionalLightComponent* L = CastChecked<UDirectionalLightComponent>(Sun->GetLightComponent());
-		L->SetMobility(EComponentMobility::Movable); L->SetIntensity(4.f * PI); L->SetLightSourceAngle(.53f); L->SetAtmosphereSunLight(false); Sun->SetActorRotation(FVector(-.289, -.544, -.788).Rotation());
-		USkyLightComponent* Sky = W->SpawnActor<ASkyLight>()->GetLightComponent(); Sky->SetMobility(EComponentMobility::Movable); Sky->bLowerHemisphereIsBlack = false; Sky->SetIntensity(1.f);
+		L->SetMobility(EComponentMobility::Movable); L->SetIntensity(bAll || Light == TEXT("sun") ? 4.f * PI : 0.f); L->SetLightSourceAngle(.53f); L->SetAtmosphereSunLight(false); Sun->SetActorRotation(FVector(-.289, -.544, -.788).Rotation());
+		USkyLightComponent* Sky = W->SpawnActor<ASkyLight>()->GetLightComponent(); Sky->SetMobility(EComponentMobility::Movable); Sky->bLowerHemisphereIsBlack = false; Sky->SetIntensity(bAll || Light == TEXT("sky") ? 1.f : 0.f);
 		Sky->SourceType = SLS_SpecifiedCubemap; Sky->SetCubemap(LoadObject<UTextureCube>(nullptr, TEXT("/Game/Palace/skycube.skycube"))); Sky->MarkRenderStateDirty(); Sky->RecaptureSky();
 
 		Camera = W->SpawnActor<ACameraActor>(); UCameraComponent* C = Camera->GetCameraComponent(); C->bConstrainAspectRatio = false; C->SetFieldOfView(107.51f); // 75 degrees vertical at 16:9
@@ -163,7 +170,7 @@ class FFumenBenchmark : public IModuleInterface
 	{
 		CurrentMode = i; const FMode& M = Mode(i);
 		Run(*FString::Printf(TEXT("sg.GlobalIlluminationQuality %d"), M.Quality)); Run(*FString::Printf(TEXT("sg.ReflectionQuality %d"), M.Quality));
-		Run(*FString::Printf(TEXT("r.DynamicGlobalIlluminationMethod %d"), M.Lumen)); Run(*FString::Printf(TEXT("r.ReflectionMethod %d"), M.Lumen)); Run(*FString::Printf(TEXT("r.Fumen %d"), M.Fumen));
+		Run(*FString::Printf(TEXT("r.DynamicGlobalIlluminationMethod %d"), M.Lumen)); Run(*FString::Printf(TEXT("r.ReflectionMethod %d"), M.Lumen)); Run(*FString::Printf(TEXT("r.Fumen %d"), M.Fumen)); // 1 fast, 2 ultra
 	}
 	void SetView(int32 v)
 	{
@@ -179,17 +186,24 @@ class FFumenBenchmark : public IModuleInterface
 			[ SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(0, 0, 0, .75f)).Padding(16)
 				[ SAssignNew(Text, STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Mono", 14)).ColorAndOpacity(FLinearColor::White) ] ], 100);
 	}
-	void TakeShot()
+	// Film look for the photos. The score always uses the plain picture.
+	void SetFilm(bool bOn)
+	{
+		Run(bOn ? TEXT("ShowFlag.ToneCurve 1") : TEXT("ShowFlag.ToneCurve 0"));
+		FPostProcessSettings& P = Camera->GetCameraComponent()->PostProcessSettings; P.BloomIntensity = bOn ? .675f : 0.f; P.AutoExposureBias = bOn ? 1.14f : 0.f;
+	}
+	void TakeShot(bool bPhoto = false)
 	{
 		bShotDone = false;
-		Shot = UGameViewportClient::OnScreenshotCaptured().AddLambda([this](int32 W, int32 H, const TArray<FColor>& Pixels)
+		Shot = UGameViewportClient::OnScreenshotCaptured().AddLambda([this, bPhoto](int32 W, int32 H, const TArray<FColor>& Pixels)
 		{
 			UGameViewportClient::OnScreenshotCaptured().Remove(Shot);
-			if (W == ScoreW * 3 && H == ScoreH * 3) Error[CurrentMode][CurrentView] = Score(CurrentView, Shrink(W, H, Pixels));
+			if (bPhoto) {}
+			else if (W == ScoreW * 3 && H == ScoreH * 3) Error[CurrentMode][CurrentView] = Score(CurrentView, Shrink(W, H, Pixels));
 			else UE_LOG(LogFumenBenchmark, Error, TEXT("The picture is %d x %d, not 1920 x 1080, so it has no error score."), W, H);
 			TArray<FColor> Opaque = Pixels; for (FColor& c : Opaque) c.A = 255;
 			TArray64<uint8> Png; FImageUtils::PNGCompressImageArray(W, H, Opaque, Png);
-			FFileHelper::SaveArrayToFile(Png, *(Results() / FString::Printf(TEXT("%s, %s.png"), Scene().Views[CurrentView], Mode(CurrentMode).Name)));
+			FFileHelper::SaveArrayToFile(Png, *(Results() / (bPhoto ? TEXT("Photos") : TEXT("")) / FString::Printf(TEXT("%s, %s.png"), Scene().Views[CurrentView], Mode(CurrentMode).Name)));
 			bShotDone = true;
 		});
 		FScreenshotRequest::RequestScreenshot(TEXT("unused"), false, false);
@@ -219,11 +233,18 @@ class FFumenBenchmark : public IModuleInterface
 		UE_LOG(LogFumenBenchmark, Display, TEXT("Finished\n%s"), *Table());
 		Run(TEXT("r.VSync 1")); SetMode(1); SetView(0); Go(EStage::Free); Say(Table() + FreeKeys());
 	}
-	static FString FreeKeys() { return FString::Printf(TEXT("\nPictures and results.csv are in Saved/Results/%s."), Scene().Name) + TEXT("\n1 to 4 view   F Fumen   H Lumen High   E Lumen Epic   O no GI   Tab table   B run again   Esc quit"); }
+	static FString FreeKeys() { return FString::Printf(TEXT("\nPictures and results.csv are in Saved/Results/%s."), Scene().Name) + TEXT("\n1 to 4 view   F Fumen Fast   U Fumen Ultra   H Lumen High   E Lumen Epic   O no GI   Tab table   B run again   Esc quit"); }
 	void Begin()
 	{
 		Run(TEXT("r.VSync 0")); Run(TEXT("t.MaxFPS 0")); Run(TEXT("r.ScreenPercentage 100")); Run(TEXT("ShowFlag.ToneCurve 0"));
-		SetMode(0); SetView(0); Go(EStage::Prepare);
+		SetMode(FMath::Max(Only, 0)); SetView(0); Go(EStage::Prepare);
+	}
+
+	void Next()
+	{
+		if (CurrentView + 1 < Views) { SetView(CurrentView + 1); Go(EStage::Settle); }
+		else if (Only < 0 && CurrentMode + 1 < Modes) { SetMode(CurrentMode + 1); SetView(0); Go(EStage::WarmUp); }
+		else Finish();
 	}
 
 	bool Tick(float)
@@ -248,21 +269,21 @@ class FFumenBenchmark : public IModuleInterface
 #endif
 			Say(FString::Printf(TEXT("Preparing %s   %s"), Mode(CurrentMode).Name, Left ? *FString::Printf(TEXT("%d shaders and models left, only the first time"), Left) : TEXT("")));
 			if (Left) Frame = 0;
-			else if (Frame > Prepare) { if (CurrentMode + 1 < Modes) { SetMode(CurrentMode + 1); Frame = 0; } else { SetMode(0); SetView(0); Go(EStage::WarmUp); } }
+			else if (Frame > Prepare) { if (Only < 0 && CurrentMode + 1 < Modes) { SetMode(CurrentMode + 1); Frame = 0; } else { SetMode(FMath::Max(Only, 0)); SetView(0); Go(EStage::WarmUp); } }
 			break;
 		}
-		case EStage::WarmUp: Say(Label); if (Frame > WarmUp) Go(EStage::Settle); break;
-		case EStage::Settle: if (Frame == 1) Say(Label); if (Frame > Settle) { Times.Reset(); Go(EStage::Measure); } break;
+		case EStage::WarmUp: Say(Label); if (Frame > WarmUp / Hurry) Go(EStage::Settle); break;
+		case EStage::Settle: if (Frame == 1) Say(Label); if (Frame > Settle / Hurry) { Times.Reset(); Go(EStage::Measure); } break;
 		case EStage::Measure:
 			Times.Add(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles()));
-			if (Frame >= Measure) { Times.Sort(); Gpu[CurrentMode][CurrentView] = Times[Times.Num() / 2]; TakeShot(); Go(EStage::Shot); }
+			if (Frame >= Measure / Hurry) { Times.Sort(); Gpu[CurrentMode][CurrentView] = Times[Times.Num() / 2]; TakeShot(); Go(EStage::Shot); }
 			break;
 		case EStage::Shot:
 			if (!bShotDone) break;
-			if (CurrentView + 1 < Views) { SetView(CurrentView + 1); Go(EStage::Settle); }
-			else if (CurrentMode + 1 < Modes) { SetMode(CurrentMode + 1); SetView(0); Go(EStage::WarmUp); }
-			else Finish();
-			break;
+			if (bPhotos) { SetFilm(true); Go(EStage::Photo); break; }
+			Next(); break;
+		case EStage::Photo: if (Frame > 40) { TakeShot(true); Go(EStage::PhotoShot); } break;
+		case EStage::PhotoShot: if (bShotDone) { SetFilm(false); Next(); } break;
 		case EStage::Free:
 		{
 			static const FKey Numbers[Views] = { EKeys::One, EKeys::Two, EKeys::Three, EKeys::Four };
